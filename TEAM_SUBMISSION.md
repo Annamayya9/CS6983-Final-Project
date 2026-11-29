@@ -16,7 +16,7 @@ Both test cases run on the same shared baseline: commit `af4b1e44a93ceed3233d40d
 | Test case | Repository and folder | Write-up | Created by | Tested by | Video |
 |---|---|---|---|---|---|
 | RESUME-REVIEW-01: review, correct and approve a tailored resume | [tomwang777/CS6983-resume-review](https://github.com/tomwang777/CS6983-resume-review), `resume-review/` | [PROTOCOL.md](resume-review/evaluation/cases/resume_review/PROTOCOL.md), [RESULTS.md](resume-review/evaluation/cases/resume_review/RESULTS.md) | Jingcheng Wang | Subrahmanya Vineel Venkata Annamayya Vennelakanti | _add link_ |
-| Two-job correction: correct one job's salary without touching the other | [Annamayya9/CS6983-Final-Project-Testcase](https://github.com/Annamayya9/CS6983-Final-Project-Testcase), `two-job-correction/` | [README.md](https://github.com/Annamayya9/CS6983-Final-Project-Testcase/blob/main/two-job-correction/README.md) | Subrahmanya Vineel Venkata Annamayya Vennelakanti | Jingcheng Wang | _add link_ |
+| Two-job correction: correct one job's salary without touching the other | [Annamayya9/CS6983-Final-Project-Testcase](https://github.com/Annamayya9/CS6983-Final-Project-Testcase), `two-job-correction/` | [README.md](https://github.com/Annamayya9/CS6983-Final-Project-Testcase/blob/main/two-job-correction/README.md) | Subrahmanya Vineel Venkata Annamayya Vennelakanti | Jingcheng Wang | [Google Drive](https://drive.google.com/file/d/14qPNrRAweZUWUm1MMqVsyBLPYs15rzpx/view?usp=sharing) |
 
 Each case folder has:
 - its Dockerfile and Compose file;
