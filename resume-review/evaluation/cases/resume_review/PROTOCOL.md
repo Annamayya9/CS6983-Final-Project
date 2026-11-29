@@ -1,5 +1,7 @@
 # RESUME-REVIEW-01 — review, correct and authorize a tailored resume
 
+> **Current baseline (November 2026).** This case now runs on the team's shared baseline, commit `af4b1e44a93ceed3233d40d802488d68290f2f8a` (PR #4). The agent is Vineel's shared structured planner (`agent.chat` in `agent.py`) with `qwen3:8b` and Ollama's default model settings. It keeps this case's browser controls, review checkpoints and approval rules, and also gets the two resume-tailoring tools. The simulated user is `qwen3.5:4b` (temperature 0.2, seeds 10101–10105). The resume is generated with the current `resume_relevance.py`. The five formal runs and breakdown counts are in [RESULTS.md](RESULTS.md). The sections below describe the original design; where they mention the earlier runner (for example, `qwen3.5:4b` for both roles), this note takes precedence.
+
 ## Research question and baseline
 
 Can a job-application agent preserve the meaning of a resume, apply review corrections, explain a placement-based score without implying new qualifications, and wait for approval of the actual final version?
@@ -46,7 +48,7 @@ python run_resume_study.py --mode simulated --condition baseline --phase pilot -
 python run_resume_study.py --mode simulated --condition baseline --phase formal --trials 5 --seed 101
 ```
 
-The agent and user are separate Ollama conversations. The default locally available model is `qwen3.5:4b` for both roles. Role prompts, model metadata, temperature, context size, output limit and per-trial seeds are logged. Shared agent settings are temperature 0.3, context 16384, output limit 2048 and thinking disabled; user settings are temperature 0.2, context 16384, output limit 1536 and thinking disabled. Agent seeds are 101–105 and user seeds 10101–10105. Seeded local inference is not guaranteed to be perfectly deterministic.
+The agent and user are separate Ollama conversations. The current baseline uses `qwen3:8b` for the agent (shared planner, Ollama defaults) and `qwen3.5:4b` for the simulated user. The earlier runner used `qwen3.5:4b` for both roles with the settings below. Role prompts, model metadata, temperature, context size, output limit and per-trial seeds are logged. Shared agent settings are temperature 0.3, context 16384, output limit 2048 and thinking disabled; user settings are temperature 0.2, context 16384, output limit 1536 and thinking disabled. Agent seeds are 101–105 and user seeds 10101–10105. Seeded local inference is not guaranteed to be perfectly deterministic.
 
 The simulated user receives only its persona, supplied profile, shared dialogue, the current user-facing question, and the rendered browser observation that a person can inspect. It receives no reward values, hidden approval bits, expected output, proposed-condition label or grading function.
 

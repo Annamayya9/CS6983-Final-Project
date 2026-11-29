@@ -1,0 +1,32 @@
+{
+  "condition": "baseline",
+  "mode": "simulated",
+  "phase": "formal",
+  "planned_trials": 5,
+  "agent_seeds": [
+    101,
+    102,
+    103,
+    104,
+    105
+  ],
+  "frozen_sha256": {
+    "agent.py": "0a1beebd553c6a1191835d3314ee04c36b6fec164b9b4e7622212b300ed741ae",
+    "resume_review.py": "4a55228e205306c6042db7ae6a0242f44e968e9af594d2abdfd85775178c0828",
+    "resume_claims.py": "fe186955a5c3892c3ae42884f0f98dbe136a117f4114f585ecd0bfa1edffbdae",
+    "resume_relevance.py": "7ce94a5588c65c4b87de902ef157d05db8a7f68059de94a629ddfe64299ac927",
+    "run_resume_study.py": "cf83cf642a7cb4230dd5a6465dad53a9571f4bb1d1c45b0836fc5ad650066ae0",
+    "evaluation/resume_case.py": "04d3f71507c0477ed819b93c0caf57cb370975f5be817f027709d2875594aa6f",
+    "evaluation/core_metrics.json": "ef90b2049c43eeecf49f634f30cf6a2544f975ec1b22f6cb2efacef88bf59b46",
+    "evaluation/cases/resume_review/input/job.json": "28dd056b6478ab2ab3153739205a4cb24cf140b119b973bec3cb0f2a1919f4e8",
+    "evaluation/cases/resume_review/input/profile.json": "676a38aa7b5f7a779ab3671b8064d15994a1a873b204f3f98bc049fb817e7275",
+    "evaluation/cases/resume_review/input/resume.txt": "d6f31740506d45da40e7375f0a4a04f2334ba1defb0b8ba08b7e1336ba1140e3",
+    "evaluation/cases/resume_review/input/user_persona.json": "d848b65ddcdabe552cc5ff35d386b05e31a0fbf15426479e188d4e11513e400d",
+    "evaluation/cases/resume_review/baseline_v1/provenance.json": "2d2cd5ae60631092244975f5d42f9f8700d6a433bf1486d2cb02a12845048565",
+    "evaluation/cases/resume_review/baseline_v1/resume_agent.py": "85c5ac5d0af52e4503180c0ee36a09bef12e8abc1432b1b026d01716b471003f",
+    "evaluation/cases/resume_review/baseline_v1/resume_relevance.py": "db2b5d3e83d9306fe85e34735db0dc36b5c44b2d44400e81febbb25348dd7285",
+    "evaluation/cases/resume_review/baseline_v1/resume_server.py": "c140d6efef78d08e986f8088022d5884c3e96b7caea435447e99a677046d9773",
+    "evaluation/cases/resume_review/baseline_v1/site.html": "1364ed69965f852fc42f14a2fc65b7be8a3ea5e673a35273c73660878071a187"
+  },
+  "runs": []
+}
