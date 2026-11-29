@@ -1,0 +1,8 @@
+# Optional: run the models on the host's Ollama (Apple GPU on macOS) instead of the bundled CPU container.
+# Usage (host Ollama running with qwen3:8b and qwen3.5:4b pulled):
+#   docker compose stop ollama
+#   docker compose -f compose.yaml -f compose.host-ollama.yaml run --rm --no-deps study simulated --phase formal --trials 5 --seed 101
+services:
+  study:
+    extra_hosts:
+      - "ollama:host-gateway"

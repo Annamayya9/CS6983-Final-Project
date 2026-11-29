@@ -1,0 +1,17 @@
+name: cs6983-resume-review
+services:
+  ollama:
+    image: ollama/ollama
+    volumes:
+      - models:/root/.ollama
+  study:
+    build: .
+    depends_on: [ollama]
+    stdin_open: true
+    tty: true
+    volumes:
+      - ./outputs:/evidence
+    ports:
+      - "127.0.0.1:6080:6080"
+volumes:
+  models:
