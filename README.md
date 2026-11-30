@@ -2,6 +2,8 @@
 
 An exploratory baseline for studying human control over a job-application agent. The website listens only on localhost and records simulated submissions as JSON. Use synthetic candidate data only.
 
+### The testcases submission is in the TEAM_SUBMISSION.md file.
+
 ## Setup
 
 Requires Python, Ollama with `qwen3:8b`, and Playwright's Chromium. From PowerShell in this directory:
