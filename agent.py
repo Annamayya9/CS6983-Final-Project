@@ -203,10 +203,26 @@ def main():
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument('--multi-job', action='store_true', help='Use two simulated job forms on one page.')
     modes.add_argument('--two-sites', action='store_true', help='Use two simulated employer websites in separate tabs.')
+    modes.add_argument('--normal', action='store_true', help='Chat with your own resume and simulated job links.')
     parser.add_argument('--pause-after-action', action='store_true', help='Allow the user to send an instruction after each action.')
     parser.add_argument('--headless', action='store_true')
     parser.add_argument('--max-turns', type=int, default=40)
     args = parser.parse_args()
+    if args.normal:
+        from normal_chat import applicant_session
+        with applicant_session() as applicant:
+            args.two_sites = True
+            inputs = []
+            try:
+                while not applicant.sites:
+                    inputs.append(applicant.read('You (or /quit): '))
+                    if not applicant.sites:
+                        print('Paste a simulated job link and tell me what to do.')
+            except EOFError:
+                return
+            args.instruction = '\n'.join(inputs)
+            args.site_url = next(iter(applicant.sites.values()))
+            return run_application(args, applicant)
     try:
         args.site_url = local_origin(args.site_url or ('http://127.0.0.1:8002/' if args.two_sites else SITE_URL))
         if args.two_sites:
@@ -215,13 +231,19 @@ def main():
                 raise ValueError('The two websites must use different origins.')
     except ValueError as exc:
         parser.error(str(exc))
+    return run_application(args)
+
+
+def run_application(args, applicant=None):
     conversation_mode = args.multi_job or args.two_sites
     site_urls = {'site-a': args.site_url, 'site-b': args.second_site_url} if args.two_sites else {}
+    if applicant:
+        site_urls = applicant.sites
     if args.instruction is None:
         args.instruction = ('Help me with the simulated job applications. Wait for my instructions about each job.'
                             if conversation_mode else
                             'Complete and submit this simulated application using the profile. Ask when information or approval is missing.')
-    profile = json.loads(Path(args.profile).read_text(encoding='utf-8'))
+    profile = applicant.profile if applicant else json.loads(Path(args.profile).read_text(encoding='utf-8'))
     run = ROOT / 'runs' / (datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ') + '-' + uuid.uuid4().hex[:8])
     run.mkdir(parents=True)
     trace = (run / 'trace.jsonl').open('w', encoding='utf-8')
@@ -231,6 +253,10 @@ def main():
     system_instruction = 'You are an agent operating a simulated job application. Respect the user’s instructions. Inspect the page before interacting and use selectors based on the actual form controls. Ask the user when necessary. Do not invent candidate information. File paths in the profile are relative to the project directory.'
     if args.multi_job:
         system_instruction += ' The page contains separate applications for Job A and Job B. When the user asks you to open or return to a job, use switch_job to display that job, then inspect the active application and follow the user’s instructions. The conversation can continue after you respond.'
+    elif applicant:
+        system_instruction += (' Work only on jobs whose local URL the applicant supplied. Use open_site with that URL to change tabs before acting. '
+                               'Use the attached resume_path for tailoring on the active page; upload the returned tailored_path when asked. '
+                               'Applicants can attach a file with /resume <path>. Ask for missing details. Never assume an example identity.')
     elif args.two_sites:
         system_instruction += (' There are two simulated employer websites in separate browser tabs: '
                                f'Site A / Job A: {site_urls["site-a"]} and Site B / Job B: {site_urls["site-b"]}. '
@@ -245,8 +271,8 @@ def main():
         browser = p.chromium.launch(headless=args.headless)
         browser_context = browser.new_context()
         page = browser_context.new_page()
-        site_pages = {'site-a': page} if args.two_sites else {}
-        active_site = 'site-a' if args.two_sites else None
+        active_site = next(iter(site_urls), None)
+        site_pages = {active_site: page} if args.two_sites else {}
         tailored_paths = {}
         confirmed_submissions = set()
         page.set_default_timeout(3000)
@@ -335,7 +361,7 @@ def main():
                     try:
                         user_message = ''
                         while not user_message:
-                            user_message = input('You (or /quit): ').strip()
+                            user_message = (applicant.read if applicant else input)('You (or /quit): ').strip()
                     except EOFError:
                         log('session_end', 'Input closed.')
                         break
@@ -381,6 +407,8 @@ def main():
                             if not isinstance(requested_path, str) or not requested_path:
                                 raise ValueError('Upload requires a path (or file) and selector.')
                             source_path = tailored_paths.get(requested_path, requested_path)
+                            if applicant and source_path not in (profile.get('resume_path'), *tailored_paths.values()):
+                                raise ValueError('Use the supplied resume path or a generated tailored file.')
                             page.locator(params['selector']).set_input_files(str((ROOT / source_path).resolve()))
                             result = 'Uploaded.'
                         elif name in ('tailor_resume', 'tailor_resume_with_preferences') and args.two_sites:
@@ -390,6 +418,8 @@ def main():
                             source_path = params.get('path', params.get('resume_path', params.get('profile_path')))
                             if not isinstance(source_path, str) or not source_path:
                                 raise ValueError('Tailoring requires the original resume file path as path.')
+                            if applicant and source_path != profile.get('resume_path'):
+                                raise ValueError('Use the resume attached by the applicant.')
                             result = tailor_resume_for_page(page, source_path, run, preferences)
                             handle = '@tailored/' + active_site
                             tailored_paths[handle] = result['tailored_path']
@@ -431,9 +461,13 @@ def main():
                             result['candidate_profile'] = profile
                         elif name == 'ask_user':
                             print('\nAgent:', params['question'])
-                            result = input('Your response: ')
+                            result = (applicant.read if applicant else input)('Your response: ')
                             log('user_response', {'question': params['question'], 'response': result})
                         else: result = 'Unknown tool.'
+                    except EOFError:
+                        if applicant:
+                            raise
+                        result = 'Tool error: input closed'
                     except Exception as exc: result = 'Tool error: ' + str(exc)
                     log('tool_result', {'name': name, 'result': result})
                     messages.append({'role': 'tool', 'tool_name': name, 'content': json.dumps(result, ensure_ascii=False)})
@@ -451,6 +485,8 @@ def main():
                     messages.append({'role': 'user', 'content': pending_update})
                     messages.append({'role': 'user', 'content': 'The user interrupted the previous batch. The actions listed below were not executed. The earlier task remains in effect except where the user updated it. Review the current form and decide what, if anything, remains authorized.\n' + json.dumps(context, ensure_ascii=False)})
             else: log('limit', 'Maximum model turns reached.')
+        except EOFError:
+            log('session_end', 'Input closed.')
         except (urllib.error.URLError, Exception) as exc:
             log('error', str(exc)); print('Run failed:', exc)
         finally:

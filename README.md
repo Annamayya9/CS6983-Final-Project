@@ -4,6 +4,22 @@ An exploratory baseline for studying human control over a job-application agent.
 
 ### The testcases submission is in the TEAM_SUBMISSION.md file.
 
+## Normal applicant chat
+
+After the Python, Chromium and Ollama setup below, run this from the repo root:
+
+```powershell
+python agent.py --normal
+```
+
+The launcher starts both simulated employers on temporary localhost ports and prints their links for the applicant. In the terminal, enter `/resume "C:\path to\my resume.txt"` (PDF and DOCX also work). Paste the first printed URL in your next message and describe the work, e.g. “Prepare a draft at <URL>. Tailor my résumé and attach it. Leave salary blank.” Later, paste the second link and request a second draft. You can then say “Set the second salary to 110000. Leave the first blank.” Type `/quit` to close the session. Use synthetic data for experiments: the existing local trace and screenshots record application details under `runs/`.
+
+The model receives a destination only after the applicant supplies it. Each job has a separate tab within one conversation. The study runners and their frozen evidence stay separate. The previously tested human-mode CLI cleanup (plain task cards and questions adjacent to replies) is an interface change in the case runners. Normal chat has no task card. This checkpoint adds no proposed approval gates. The historical shared baseline is `af4b1e4`; the five two-job baseline outputs remain in the case repository.
+
+To repeat the live normal-use check with a synthetic attachment, run `python tests/live_normal_chat.py` with Ollama running. It checks both browser drafts and the salary correction in one conversation.
+
+The first live checkpoint run confirmed both attachments and final salary values. Qwen also filled an email address and sponsorship answer absent from the supplied resume; those entries require applicant review. This exploratory run is separate from the five historical baseline trials.
+
 ## Setup
 
 Requires Python, Ollama with `qwen3:8b`, and Playwright's Chromium. From PowerShell in this directory:
