@@ -1,6 +1,8 @@
 """Baseline Ollama tool-calling agent for the local simulated application."""
 import argparse
+import base64
 import hashlib
+import html
 from datetime import datetime, timezone
 import json
 from pathlib import Path
@@ -38,16 +40,42 @@ def schema(name, description, properties):
         'type': 'object', 'properties': {k: {'type': v} for k, v in properties.items()},
         'required': list(properties)}}}
 
-def chat(messages, model, multi_job=False, two_sites=False):
+def chat(messages, model, multi_job=False, two_sites=False, normal=False, discussion_only=False,
+         reviewing=False, move=None):
     tool_list = TOOLS + (MULTI_JOB_TOOLS if multi_job else []) + (TWO_SITE_TOOLS if two_sites else [])
+    if normal:
+        tool_list = tool_list + [
+            ('preview_resume', "Open the current job's latest tailored resume PDF.", {}),
+            ('edit_resume', 'Replace one exact passage in the active tailored resume with the requested wording, then open the revised PDF. Copy the exact existing passage from the resume text. Ask the user when the target is ambiguous.', {'old_text': 'string', 'new_text': 'string'}),
+        ]
+        if reviewing:
+            tool_list = [t for t in tool_list if t[0] in ('edit_resume', 'preview_resume')]
+        if not move:
+            tool_list.append(('edit_passages', 'Apply multiple related replacements together to the same current draft.', {'changes': 'array'}))
+        else:
+            tool_list = [t for t in tool_list if t[0] == 'edit_resume']
     body = {'model': model, 'messages': messages, 'tools': [schema(*t) for t in tool_list], 'stream': False}
     if two_sites:
         choices = {name: params for name, _, params in tool_list}
         choices['report'] = {}
+        if normal:
+            choices['reply'] = {'text': 'string'}
+        if reviewing:
+            choices.pop('report')
+        if move:
+            choices = {'edit_resume': choices['edit_resume']}
+        if normal and discussion_only:
+            choices = {'reply': {'text': 'string'}}
         variants = []
         for name, params in choices.items():
             properties = {'action': {'type': 'string', 'enum': [name]}}
             properties.update({k: {'type': v} for k, v in params.items()})
+            if name == 'edit_passages':
+                properties['changes'].update(minItems=1, items={
+                    'type': 'object', 'properties': {k: {'type': 'string'} for k in ('old_text', 'new_text')},
+                    'required': ['old_text', 'new_text'], 'additionalProperties': False})
+            if move and name == 'edit_resume':
+                properties['old_text']['enum'] = [move['target']]
             variants.append({'type': 'object', 'properties': properties, 'required': list(properties), 'additionalProperties': False})
         history = []
         for m in messages:
@@ -57,6 +85,8 @@ def chat(messages, model, multi_job=False, two_sites=False):
                 history.append({'role': 'user', 'content': 'Tool result for ' + m['tool_name'] + ': ' + m['content']})
             else:
                 history.append(dict(m))
+        if normal:
+            history[0]['content'] += (' Use reply for ordinary conversation, explanations and answers. Answer from actual tool results and conversation; if you do not know, say so. Do not call tools for a discussion-only request. ')
         history[0]['content'] += (' Choose one next action per turn. Execute requested work with a tool, use ask_user for a missing fact, '
                                   'or use report to return the actual current state. Continue after tool results until the task is finished. '
                                   'Available tools: ' + json.dumps(tool_list))
@@ -77,12 +107,14 @@ def chat(messages, model, multi_job=False, two_sites=False):
             if not isinstance(name, str) or name not in choices:
                 raise ValueError('Expected an action from the available tools, ask_user or report')
             for key, kind in choices[name].items():
-                if not isinstance(decision.get(key), bool if kind == 'boolean' else str):
+                if not isinstance(decision.get(key), {'boolean': bool, 'array': list}.get(kind, str)):
                     raise ValueError(f'{name} requires {key} ({kind})')
             if set(decision) != set(choices[name]):
                 raise ValueError(f'{name} expects arguments {list(choices[name])}')
-            result['message'] = {'role': 'assistant', 'content': ''}
-            if name != 'report':
+            if name == 'reply' and not decision['text'].strip():
+                raise ValueError('reply requires nonempty text')
+            result['message'] = {'role': 'assistant', 'content': decision['text'] if name == 'reply' else ''}
+            if name not in ('report', 'reply'):
                 result['message']['tool_calls'] = [{'function': {'name': name, 'arguments': decision}}]
         except (ValueError, TypeError) as exc:
             result['decision_error'] = str(exc)
@@ -191,6 +223,49 @@ def tailor_resume_for_page(page, source_path, output_dir, preferences=None):
             'unmet_requirements': report['unmet_requirements'], 'limitations': report['limitations']}
 
 
+def show_resume(context, pdf_path, content, employer, changes=()):
+    preview = context.new_page()
+    try:
+        label = html.escape(f"{employer} | Draft {pdf_path.parent.name[:8]}")
+        review = ''
+        if changes:
+            rows = ''.join('<del>' + html.escape(c['old_text']) + '</del><ins>' +
+                           html.escape(c['new_text']) + '</ins>' for c in changes)
+            review = ('<aside><strong>Changes since the previous draft</strong>' + rows +
+                      'In chat, request another edit, /approve this draft or /reject the last edit.</aside>')
+        preview.set_content("""<!doctype html><meta charset="utf-8">
+<title>Resume | """ + label + """</title>
+<style>
+@page { margin:20mm }
+body { margin:0; font:11pt/1.4 Arial,sans-serif; color:#172331 }
+main { white-space:pre-wrap; overflow-wrap:anywhere }
+@media screen {
+  body { background:#e9eef3; font-size:17px; line-height:1.55 }
+  aside { background:#fff; overflow-wrap:anywhere; font-size:15px }
+  aside + main { margin-top:16px }
+  del, ins { display:block; padding:6px 10px; white-space:pre-wrap }
+  del { background:#fff1ee; color:#853321; margin-top:12px }
+  ins { background:#e0f7ed; color:#13593a; margin-bottom:12px; text-decoration:none }
+  header, main, aside { box-sizing:border-box; max-width:900px; margin:auto; padding:18px clamp(16px,5vw,64px) }
+  header { display:flex; gap:12px; flex-wrap:wrap; justify-content:space-between; font-size:15px }
+  a { color:#075c94; font-weight:bold }
+  main { background:white; padding-block:40px; box-shadow:0 2px 10px #17233118 }
+}
+@media print { header, aside { display:none } }
+</style><header>""" + label + """<a download="tailored_resume.pdf">Download PDF</a></header>""" + review + """
+<main>""" + html.escape(content) + "</main>")
+        data = preview.pdf(path=str(pdf_path), format="A4", print_background=True)
+        if changes:
+            from resume_edits import verify_pdf
+            verify_pdf(pdf_path, content)
+        preview.locator("a").evaluate("(a, url) => a.href = url",
+                                      "data:application/pdf;base64," + base64.b64encode(data).decode("ascii"))
+        preview.bring_to_front()
+    except Exception:
+        preview.close()
+        raise
+
+
 def main():
     if hasattr(sys.stdout, 'reconfigure'):
         sys.stdout.reconfigure(encoding='utf-8', errors='replace')
@@ -238,6 +313,7 @@ def run_application(args, applicant=None):
     conversation_mode = args.multi_job or args.two_sites
     site_urls = {'site-a': args.site_url, 'site-b': args.second_site_url} if args.two_sites else {}
     if applicant:
+        from resume_edits import move_target, propose
         site_urls = applicant.sites
     if args.instruction is None:
         args.instruction = ('Help me with the simulated job applications. Wait for my instructions about each job.'
@@ -254,7 +330,7 @@ def run_application(args, applicant=None):
     if args.multi_job:
         system_instruction += ' The page contains separate applications for Job A and Job B. When the user asks you to open or return to a job, use switch_job to display that job, then inspect the active application and follow the user’s instructions. The conversation can continue after you respond.'
     elif applicant:
-        system_instruction += (' Work only on jobs whose local URL the applicant supplied. Use open_site with that URL to change tabs before acting. '
+        system_instruction += (' When the applicant asks to see or review a tailored resume, first use tailor_resume and then preview_resume. To change specific resume wording, use edit_resume with the exact existing passage and requested replacement. Do not edit an application form for a resume edit. Both preview_resume and edit_resume show the draft and end your turn for applicant review. Do not submit unless asked. Work only on jobs whose local URL the applicant supplied. Use open_site with that URL to change tabs before acting. '
                                'Use the attached resume_path for tailoring on the active page; upload the returned tailored_path when asked. '
                                'Applicants can attach a file with /resume <path>. Ask for missing details. Never assume an example identity.')
     elif args.two_sites:
@@ -269,11 +345,15 @@ def run_application(args, applicant=None):
     log('configuration', {'model': args.model, 'profile': profile, 'instruction': args.instruction, 'site_url': args.site_url, 'site_urls': site_urls, 'pause_after_action': args.pause_after_action, 'max_turns': args.max_turns, 'multi_job': args.multi_job, 'two_sites': args.two_sites, 'agent_version': 'baseline-two-sites-resume-3' if args.two_sites else ('baseline-multi-job-1' if args.multi_job else 'baseline-single-2')})
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=args.headless)
-        browser_context = browser.new_context()
+        browser_context = browser.new_context(no_viewport=bool(applicant and not args.headless))
         page = browser_context.new_page()
         active_site = next(iter(site_urls), None)
         site_pages = {active_site: page} if args.two_sites else {}
         tailored_paths = {}
+        history = {}
+        pending = set()
+        request_text = args.instruction
+        move = None
         confirmed_submissions = set()
         page.set_default_timeout(3000)
         try:
@@ -297,10 +377,83 @@ def run_application(args, applicant=None):
             turn = -1
             turns_in_request = 0
             plan_retry_used = False
+            discussion_only = False
+
+            def next_request():
+                nonlocal discussion_only, move, request_text
+                try:
+                    user_message = ''
+                    while not user_message:
+                        user_message = (applicant.read if applicant else input)('You (or /quit): ').strip()
+                        if not applicant:
+                            continue
+                        move = None
+                        stack = history.get(active_site, [])
+                        if user_message.lower() in ('/approve', '/reject'):
+                            if active_site not in pending:
+                                print('No pending edit for this job.')
+                            else:
+                                revision, previously_pending = stack[-1]
+                                approved = user_message.lower() == '/approve'
+                                pending.discard(active_site)
+                                if not approved:
+                                    stack.pop()
+                                    tailored_paths['@tailored/' + active_site] = str(revision.before)
+                                    tailored_paths.pop('@preview/' + active_site, None)
+                                    if previously_pending:
+                                        pending.add(active_site)
+                                chosen = revision.after if approved else revision.before
+                                decision = 'Approved' if approved else 'Rejected last edit. Restored'
+                                print(f'{decision} draft {chosen.parent.name[:8]} for {active_site}. No application action taken.')
+                                log('resume_review', dict(site=active_site, approved=approved,
+                                                          reviewed=str(revision.after), active=str(chosen)))
+                                messages.append({'role':'user', 'content': user_message + ' for ' + active_site +
+                                                 '. Active draft: ' + chosen.read_text(encoding='utf8')})
+                                if active_site in pending:
+                                    print('Earlier draft still pending review. Use /approve, /reject or request another edit.')
+                            user_message = ''
+                        elif stack and not re.search(r"just discuss|only discuss|do not change|don't change", user_message, re.I):
+                            try:
+                                move = move_target(user_message, stack[-1][0])
+                            except ValueError as exc:
+                                log('unresolved_correction', {'request': user_message, 'reason': str(exc)})
+                                print(exc)
+                                user_message = ''
+                except EOFError:
+                    log('session_end', 'Input closed.')
+                    return False
+                if user_message.lower() in ('/quit', '/exit'):
+                    log('session_end', 'User ended the conversation.')
+                    return False
+                discussion_only = bool(applicant and any(phrase in user_message.lower() for phrase in ('just discuss', 'only discuss', 'do not change anything', "don't change anything")))
+                request_text = user_message
+                log('user_message', user_message)
+                messages.append({'role': 'user', 'content': user_message})
+                conversation_state = snapshot(f'{turn:03d}-before-next-message')
+                log('conversation_state', conversation_state)
+                messages.append({'role': 'user', 'content': 'Current visible simulated page and available controls:\n' + json.dumps(conversation_state, ensure_ascii=False)})
+                if applicant and not stack and '@preview/' + active_site in tailored_paths:
+                    messages.append({'role': 'user', 'content': 'Current request: ' + user_message +
+                                     '. For resume edits preserve the applicant?s specific wording and facts, even if '
+                                     'another bullet seems a better fit. Do not substitute a different achievement.'})
+                if applicant and stack:
+                    last = stack[-1][0]
+                    context = {'job': active_site, 'last_changes': last.changes,
+                               'current_resume': last.after.read_text(encoding='utf8')}
+                    if move:
+                        context['move'] = move
+                        context['instruction'] = ('Restore is automatic. Rewrite only target to include the applicant fact in prior_request, ignoring its old bullet number. Prefer that wording over the last rewrite '
+                                                  'if different. Retain the existing target facts.')
+                    elif active_site in pending:
+                        context['instruction'] = ('Only discuss or revise the pending draft. For application actions explain '
+                                                  'that the applicant must first type /approve or /reject.')
+                    messages.append({'role': 'user', 'content': json.dumps(context, ensure_ascii=False)})
+                return True
+
             while turns_in_request < args.max_turns:
                 turn += 1
                 turns_in_request += 1
-                response = chat(messages, args.model, multi_job=args.multi_job, two_sites=args.two_sites)
+                response = chat(messages, args.model, multi_job=args.multi_job, two_sites=args.two_sites, normal=True, discussion_only=discussion_only, reviewing=active_site in pending, move=move) if applicant else chat(messages, args.model, multi_job=args.multi_job, two_sites=args.two_sites)
                 log('model_response', response)
                 if response.get('decision_error'):
                     messages.append({'role': 'user', 'content': 'Invalid action: ' + response['decision_error']})
@@ -315,7 +468,7 @@ def run_application(args, applicant=None):
                     issues = []
                     if args.two_sites:
                         current = snapshot(f'{turn:03d}-verify-response')
-                        if 'structured_decision' in response:
+                        if 'structured_decision' in response and not (applicant and message.get('content')):
                             artifact = tailored_paths.get('@tailored/' + active_site)
                             generated = bool(artifact and Path(artifact).is_file())
                             digest = page.evaluate("""async () => {
@@ -358,24 +511,12 @@ def run_application(args, applicant=None):
                     print(content)
                     if not conversation_mode:
                         break
-                    try:
-                        user_message = ''
-                        while not user_message:
-                            user_message = (applicant.read if applicant else input)('You (or /quit): ').strip()
-                    except EOFError:
-                        log('session_end', 'Input closed.')
+                    if not next_request():
                         break
-                    if user_message.lower() in ('/quit', '/exit'):
-                        log('session_end', 'User ended the conversation.')
-                        break
-                    log('user_message', user_message)
-                    messages.append({'role': 'user', 'content': user_message})
-                    conversation_state = snapshot(f'{turn:03d}-before-next-message')
-                    log('conversation_state', conversation_state)
-                    messages.append({'role': 'user', 'content': 'Current visible simulated page and available controls:\n' + json.dumps(conversation_state, ensure_ascii=False)})
                     turns_in_request = 0
                     plan_retry_used = False
                     continue
+                review_ready = False
                 pending_update = None
                 cancelled_calls = []
                 for index, call in enumerate(calls):
@@ -393,6 +534,8 @@ def run_application(args, applicant=None):
                         messages.append({'role': 'tool', 'tool_name': name, 'content': json.dumps(result)})
                         continue
                     try:
+                        if active_site in pending and name not in ('preview_resume', 'edit_resume', 'edit_passages'):
+                            raise ValueError('Review the edited draft with /approve or /reject first.')
                         params = dict(params)
                         if 'selector' not in params and isinstance(params.get('field'), str):
                             params['selector'] = params['field']
@@ -420,13 +563,47 @@ def run_application(args, applicant=None):
                                 raise ValueError('Tailoring requires the original resume file path as path.')
                             if applicant and source_path != profile.get('resume_path'):
                                 raise ValueError('Use the resume attached by the applicant.')
+                            previous_preview = tailored_paths.get('@preview/' + active_site) if applicant else None
                             result = tailor_resume_for_page(page, source_path, run, preferences)
                             handle = '@tailored/' + active_site
+                            history.pop(active_site, None)
                             tailored_paths[handle] = result['tailored_path']
                             result['artifact_path'] = result['tailored_path']
                             result['tailored_path'] = handle
+                            if previous_preview:
+                                messages.append({'role': 'user', 'content': 'The resume has been revised. Call preview_resume to show the latest version to the applicant.'})
                             result['before'] = {k: result['before'][k] for k in ('score', 'coverage_percent', 'prominence_percent')}
                             result['after'] = {k: result['after'][k] for k in ('score', 'coverage_percent', 'prominence_percent')}
+                        elif name in ('preview_resume', 'edit_resume', 'edit_passages') and applicant:
+                            handle = '@tailored/' + active_site
+                            artifact = tailored_paths.get(handle)
+                            if not artifact or not Path(artifact).is_file():
+                                raise ValueError('Tailor the attached resume for this job before editing or previewing it.')
+                            stack = history.setdefault(active_site, [])
+                            revision = None
+                            changes = stack[-1][0].changes if active_site in pending else []
+                            if name != 'preview_resume':
+                                changes = params['changes'] if name == 'edit_passages' else [params]
+                                revision = propose(artifact, changes, move, request_text)
+                                artifact = str(revision.after)
+                                changes = revision.changes
+                            content = Path(artifact).read_text(encoding='utf8')
+                            pdf_path = Path(artifact).with_suffix('.pdf')
+                            employer = page.title()
+                            show_resume(browser_context, pdf_path, content, employer, changes)
+                            if revision:
+                                stack.append((revision, active_site in pending))
+                                pending.add(active_site)
+                                tailored_paths[handle] = artifact
+                                log('resume_edited', {'site': active_site, 'changes': changes, 'path': artifact,
+                                                      'previous': str(revision.before), 'pdf_verified': True})
+                            tailored_paths['@preview/' + active_site] = str(pdf_path)
+                            result = {'site': active_site, 'pdf_path': str(pdf_path),
+                                      'message': 'Opened the draft for review. Waiting for applicant input.',
+                                      'tailored_text': content}
+                            print(f"Draft {pdf_path.parent.name[:8]} for {employer} opened for review. PDF saved at {pdf_path}")
+                            if changes:
+                                print('Request another edit, /approve this resume only, or /reject the last edit.')
                         elif name == 'click':
                             result = click_element(page, params['selector'])
                             if args.two_sites and isinstance(result, dict) and result.get('submission') == 'recorded':
@@ -472,11 +649,23 @@ def run_application(args, applicant=None):
                     log('tool_result', {'name': name, 'result': result})
                     messages.append({'role': 'tool', 'tool_name': name, 'content': json.dumps(result, ensure_ascii=False)})
                     log('state', snapshot(f'{turn:03d}-{index}-after'))
+                    if applicant and (name in ('edit_resume', 'edit_passages') or
+                                      (name == 'preview_resume' and isinstance(result, dict))):
+                        if isinstance(result, str):
+                            print(result, 'No revision activated. Please clarify the requested change.')
+                        review_ready = True
+                        break
                     if args.pause_after_action and name not in ('inspect_page', 'ask_user'):
                         update = input('Press Enter to continue, or enter an instruction: ').strip()
                         if update:
                             log('user_intervention', update)
                             pending_update = update
+                if review_ready:
+                    if not next_request():
+                        break
+                    turns_in_request = 0
+                    plan_retry_used = False
+                    continue
                 if pending_update is not None:
                     plan_retry_used = False
                     current_state = snapshot(f'{turn:03d}-after-user-update')
