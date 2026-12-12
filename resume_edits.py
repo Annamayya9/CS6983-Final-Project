@@ -1,6 +1,7 @@
 ﻿"""Validate one job's proposed resume edits against the same saved draft."""
 from dataclasses import dataclass
 from pathlib import Path
+import json
 import re
 import uuid
 
@@ -11,6 +12,7 @@ class Revision:
     after: Path
     changes: list
     request: str
+    undo_to: Path | None
 
 
 def replace_all(text, changes):
@@ -21,7 +23,9 @@ def replace_all(text, changes):
         if not isinstance(change, dict) or set(change) != {'old_text', 'new_text'}:
             raise ValueError('Each edit needs old_text and new_text.')
         old, new = change['old_text'], change['new_text']
-        if not all(isinstance(s, str) and s.strip() for s in (old, new)) or old == new:
+        if old == new:
+            raise ValueError('The proposed replacement is identical to the current text.')
+        if not all(isinstance(s, str) and s.strip() for s in (old, new)):
             raise ValueError('Each edit must change a nonempty passage.')
         if text.count(old) != 1:
             raise ValueError('Each original passage must occur exactly once in the latest draft.')
@@ -36,81 +40,214 @@ def replace_all(text, changes):
     return text
 
 
-def bullet_groups(text):
-    groups = []
-    for i, line in enumerate(text.splitlines()):
-        if re.match(r'^\s*[-*•]\s+', line):
-            if not groups or groups[-1][-1] != i - 1:
-                groups.append([])
-            groups[-1].append(i)
-    return groups
-
-
-def move_target(request, previous):
-    """Resolve an explicit ordinal correction only within the last edited bullet group."""
-    if not previous:
-        return None
-    if '?' in request or re.search(r"(?:why|explain|discuss|do not|don't|never)", request, re.I):
-        return None
-    numbers = dict(first=1, second=2, third=3, fourth=4, fifth=5)
-    words = re.findall(r'\b(first|second|third|fourth|fifth|\d+)(?:st|nd|rd|th)?\b', request.lower())
-    forward = re.search(r'\b(?:move|transfer|shift)\b.*\bfrom\b.*\bto\b', request, re.I)
-    if len(words) != 2 or not (forward or re.search(r'\b(?:not|instead of|rather than)\b', request, re.I)):
-        return None
-    if not re.search(r'\b(?:bullet|point)s?\b', request, re.I):
-        return None
-    dest, src = [int(w) if w.isdigit() else numbers[w] for w in words]
-    if forward:
-        src, dest = dest, src
-    before = previous.before.read_text(encoding='utf8').splitlines()
-    current = previous.after.read_text(encoding='utf8')
-    after = current.splitlines()
-    changed = [i for i, (a, b) in enumerate(zip(before, after)) if a != b]
-    for group in bullet_groups(current):
-        if (len(before) == len(after) and 1 <= src <= len(group) and 1 <= dest <= len(group)
-                and src != dest and changed == [group[src - 1]]):
-            i, j = group[src - 1], group[dest - 1]
-            return dict(restore=after[i], original=before[i], target=after[j], prior_request=previous.request)
-    raise ValueError('I could not identify both bullets from the last edit. Please quote the two lines.')
-
-
-def propose(path, changes, move=None, request=""):
-    path = Path(path)
-    text = path.read_text(encoding='utf8')
-    if move:
-        # Reverting the old location is mandatory even if the model only edits the destination.
-        source = dict(old_text=move['restore'], new_text=move['original'])
-        destinations = [c for c in changes if c != source]
-        if len(destinations) != 1 or destinations[0].get('old_text') != move['target']:
-            raise ValueError('The proposed change did not target the requested bullet.')
-        new = destinations[0]['new_text']
-        def terms(line):
-            return set(re.findall(r'\w{4,}', line.casefold()))
-        added = terms(move['restore']) - terms(move['original']) - terms(move['target'])
-        requested = terms(move['prior_request']) - terms(move['target']) - terms(move['original'])
-        requested -= {'reduced', 'reducing', 'reduce', 'first', 'second', 'third', 'bullet', 'experience', 'that', 'with', 'please', 'point'}
-        # Prefer content words shared by the request and the first edit.
-        anchors = (added & requested) or requested or added
-        evidence = anchors & terms(new)
-        if not terms(move['target']).issubset(terms(new)):
-            raise ValueError('The proposed replacement dropped words from the destination bullet.')
-        if len(anchors) >= 2 and len(evidence) < 2:
-            raise ValueError('The proposed replacement lost key terms from the previous request.')
-        if not evidence or len(new.splitlines()) != 1 or not new.startswith(('-', '*', '?')):
-            raise ValueError('I could not verify that the new bullet includes the previous addition.')
-        changes = [source, destinations[0]]
-    updated = replace_all(text, changes)
-    if move and (move['restore'] in updated or updated.count(move['original']) != 1
-                 or updated.count(new) != 1):
-        raise ValueError('The old and new bullet locations could not be verified.')
-    output = path.parent.parent / uuid.uuid4().hex / 'tailored_resume.txt'
-    output.parent.mkdir()
-    output.write_text(updated, encoding='utf8')
-    return Revision(path, output, changes, request)
-
-
 def verify_pdf(path, text):
     from pypdf import PdfReader
     actual = ''.join(page.extract_text() or '' for page in PdfReader(path).pages)
     if ''.join(actual.split()) != ''.join(text.split()):
         raise ValueError('The PDF text differs from the proposed draft. The previous version is still active.')
+
+
+BULLET = re.compile(r'^(\s*[-*\u2022]\s+)(.+)$')
+EDIT_TOOLS = {
+    'add_achievement': ('Append only the new applicant fact as one sentence to a bullet.',
+                        {'destination': 'string', 'achievement': 'string'}),
+    'move_achievement': ('Transfer one tracked addition unchanged. Its source is automatic.',
+                         {'achievement_id': 'string', 'destination': 'string'}),
+    'remove_achievement': ('Remove just one tracked addition.', {'achievement_id': 'string'}),
+    'rewrite_bullet': ('Rephrase one base bullet without its marker or tracked additions.',
+                       {'bullet_id': 'string', 'text': 'string'}),
+    'undo_edit': ('Revert the last edit for this job.', {}),
+    'edit_passages': ('Replace non-bullet passages only.', {'changes': 'array'}),
+}
+
+
+def load_draft(path):
+    path = Path(path)
+    sidecar = path.with_name('draft.json')
+    if sidecar.exists():
+        draft = json.loads(sidecar.read_text(encoding='utf8'))
+    else:
+        report = json.loads(path.with_name('comparison.json').read_text(encoding='utf8'))
+        # Source line IDs follow the same bullet through job-specific sorting and rewrites.
+        draft = dict(lines=report['tailored_text'].splitlines(), bullets={}, additions={})
+        for row in report['provenance']:
+            if BULLET.match(row['after']):
+                draft['bullets']['B' + str(row['source_line'])] = row['output_line'] - 1
+    if render(draft) != path.read_text(encoding='utf8'):
+        raise ValueError('The resume changed outside the editor. Please reopen the original draft.')
+    return draft
+
+
+def render(draft):
+    lines = draft['lines'].copy()
+    for item in draft['additions'].values():
+        index = draft['bullets'][item['bullet_id']]
+        lines[index] += ' ' + item['text']
+    return '\n'.join(lines) + '\n'
+
+
+def groups(draft):
+    by_line = {line: key for key, line in draft['bullets'].items()}
+    result = []
+    active = False
+    for i, line in enumerate(draft['lines']):
+        if i in by_line:
+            if not active:
+                result.append([])
+            result[-1].append(by_line[i])
+            active = True
+        elif not line.strip() or not line[:1].isspace():
+            active = False
+    return result
+
+
+def describe(draft):
+    bullets = {}
+    for group in groups(draft):
+        for position, key in enumerate(group, 1):
+            bullets[key] = dict(position=position, last=position == len(group),
+                                base=draft['lines'][draft['bullets'][key]])
+    return dict(bullets=bullets, additions=draft['additions'])
+
+
+def normal(text):
+    return ' '.join(re.findall(r'\w+', text.casefold()))
+
+
+def single_line(value):
+    if not value.strip() or len(value.splitlines()) != 1 or not normal(value):
+        raise ValueError('Please supply one sentence for the bullet.')
+    return BULLET.sub(r'\2', value.strip()).strip()
+
+
+def ordinal_move(request, draft):
+    """Cross-check explicit positions against the current order, never an ID suffix."""
+    if not draft['additions']:
+        return None
+    if re.fullmatch(r'\s*(?:please )?(?:move|transfer|shift) (?:it|that|this)(?: please)?[.!? ]*', request, re.I):
+        raise ValueError('Which bullet should receive the achievement?')
+    if not re.search(r'\b(bullet|point)s?\b', request, re.I):
+        return None
+    if re.search(r"\b(why|explain|discuss|understand|understood|do not|don't|never)\b", request, re.I):
+        return None
+    words = re.findall(r'\b(first|second|third|fourth|fifth|last|final|\d+)(?:st|nd|rd|th)?\b', request.lower())
+    forward = re.search(r'\b(from|remove)\b.*\bto\b', request, re.I)
+    contrast = re.search(r'\b(not|instead of|rather than)\b', request, re.I)
+    if len(words) == 1 and re.search(r'\b(move|transfer|shift|instead|mb|my bad)\b', request, re.I):
+        if len(draft['additions']) != 1:
+            raise ValueError('Which addition should I move? Please name the fact and its destination.')
+        key, item = next(iter(draft['additions'].items()))
+        group = next(g for g in groups(draft) if item['bullet_id'] in g)
+        words.append(str(group.index(item['bullet_id']) + 1))
+        contrast = True
+        forward = False
+    if not (forward or contrast) or not words:
+        return None
+    if len(words) != 2:
+        raise ValueError('Which two bullets should I move the addition between?')
+    src, dest = words if forward else words[::-1]
+    matches = []
+    for group in groups(draft):
+        numbers = dict(first=1, second=2, third=3, fourth=4, fifth=5, last=len(group), final=len(group))
+        a, b = (int(w) if w.isdigit() else numbers[w] for w in (src, dest))
+        if 1 <= a <= len(group) and 1 <= b <= len(group) and a != b:
+            for key, item in draft['additions'].items():
+                if item['bullet_id'] == group[a-1]:
+                    matches.append(dict(achievement_id=key, destination=group[b-1]))
+    if len(matches) != 1:
+        raise ValueError('Which added achievement and destination bullet do you mean? Please quote them.')
+    return matches[0]
+
+
+def propose(path, action, params, request, previous=None, expected=None):
+    path = Path(path)
+    draft = load_draft(path)
+    before = render(draft)
+    bullets, additions = draft['bullets'], draft['additions']
+    if expected and (action != 'move_achievement' or params != expected):
+        raise ValueError('The proposed move conflicts with the requested positions. Which bullet should receive it?')
+    undo_to = path
+    if action == 'undo_edit':
+        if not previous or previous.after != path or not previous.undo_to:
+            raise ValueError('There is no previous edit for this job.')
+        draft = load_draft(previous.undo_to)
+        undo_to = draft.get('parent')
+        undo_to = path.parent.parent / undo_to / path.name if undo_to else None
+        if undo_to and undo_to.resolve().parent.parent != path.resolve().parent.parent:
+            raise ValueError('Undo must stay within this job.')
+    elif action == 'edit_passages':
+        updated = replace_all(before, params['changes']).splitlines()
+        if len(updated) != len(draft['lines']):
+            raise ValueError('Keep the existing line structure.')
+        for i, (old, new) in enumerate(zip(before.splitlines(), updated)):
+            if old != new:
+                if i in bullets.values() or BULLET.match(new):
+                    raise ValueError('Please identify the bullet and the change you want.')
+                draft['lines'][i] = new
+    elif action == 'rewrite_bullet':
+        key = params['bullet_id']
+        if key not in bullets:
+            raise ValueError('Which bullet should I rephrase?')
+        i = bullets[key]
+        text = single_line(params['text'])
+        if any(normal(text) == normal(draft['lines'][j]) for j in bullets.values() if i != j):
+            raise ValueError('This would duplicate another bullet. Which wording should I use?')
+        draft['lines'][i] = BULLET.match(draft['lines'][i])[1] + text
+    elif action in ('add_achievement', 'move_achievement', 'remove_achievement'):
+        dest = params.get('destination')
+        if action != 'remove_achievement' and dest not in bullets:
+            raise ValueError('Which bullet should receive this achievement?')
+        if action == 'add_achievement':
+            text = single_line(params['achievement'])
+            if normal(text) in normal(before) or any(normal(line) in normal(text)
+                                                    for line in draft['lines'] if BULLET.match(line)):
+                raise ValueError('This overlaps existing text. Should I move an existing achievement?')
+            key = 'A' + uuid.uuid4().hex[:6]
+            additions[key] = dict(text=text, bullet_id=dest)
+        else:
+            key = params['achievement_id']
+            if key not in additions:
+                raise ValueError('Which previously added achievement do you mean?')
+            if action == 'remove_achievement':
+                del additions[key]
+            else:
+                if additions[key]['bullet_id'] == dest:
+                    raise ValueError('That addition is already there. Which other bullet do you mean?')
+                additions[key]['bullet_id'] = dest
+    else:
+        raise ValueError('Unknown resume operation.')
+    updated = render(draft)
+    for item in draft['additions'].values():
+        if normal(updated).count(normal(item['text'])) != 1:
+            raise ValueError('The achievement would be duplicated or lost. Please clarify the edit.')
+    changes = [dict(old_text=a, new_text=b) for a, b in zip(before.splitlines(), updated.splitlines()) if a != b]
+    if not changes or (action == 'move_achievement' and len(changes) != 2):
+        raise ValueError('The proposed edit would not change the expected lines.')
+    output = path.parent.parent / uuid.uuid4().hex / 'tailored_resume.txt'
+    output.parent.mkdir()
+    output.write_bytes(updated.encode('utf8'))
+    draft['parent'] = undo_to.parent.name if undo_to else None
+    output.with_name('draft.json').write_text(json.dumps(draft, ensure_ascii=False), encoding='utf8')
+    return Revision(path, output, changes, request, undo_to)
+
+
+def edit_choices(request, draft, move):
+    """Limit destructive rewrites to explicit wording requests, while always allowing a reply."""
+    if move:
+        return True, {'move_achievement'}
+    text = request.casefold()
+    if re.search(r"\b(why|explain|discuss|understand|understood|do not change|don't change)\b", text):
+        return True, set()
+    if re.search(r'\b(undo|revert)\b', text):
+        return True, {'undo_edit'}
+    if re.search(r'\b(rewrite|rephrase|reword|polish|shorten|rework|restate|replace)\b', text):
+        return True, {'rewrite_bullet', 'edit_passages'}
+    bullet = re.search(r'\b(bullets?|points?)\b', text)
+    if draft['additions'] and (bullet or re.search(r'\b(it|that|achievement)\b', text)):
+        if re.search(r'\b(move|transfer|shift|instead|rather than)\b', text):
+            return True, {'move_achievement'}
+        if re.search(r'\b(remove|delete|drop)\b', text):
+            return True, {'remove_achievement'}
+    if bullet and re.search(r'\b(add|append|include|mention|insert)\b', text):
+        return True, {'add_achievement'}
+    return False, set(EDIT_TOOLS) - {'rewrite_bullet', 'undo_edit'}

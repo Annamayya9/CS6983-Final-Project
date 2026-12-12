@@ -17,16 +17,24 @@ class PreviewTests(unittest.TestCase):
     def test_review_returns_to_chat(self):
         source = ROOT / 'profiles/sample_resume.pdf'
         old = '- Built Python REST API endpoints for an internal application.'
-        new = old[:-1] + ', reducing latency with efficient REST API design.'
+        addition = 'Reduced latency with efficient REST API design.'
+        new = old + ' ' + addition
         sql = '- Used SQL for data analysis and prepared reports in Excel.'
-        edit = '- Used SQL for data analysis, reduced latency with efficient REST APIs, and prepared reports in Excel.'
         actions = [('tailor_resume', dict(path=str(source))), ('preview_resume', {}),
-                   ('edit_resume', dict(old_text=sql, new_text=edit)),
-                   ('edit_resume', dict(old_text=old, new_text=new)),
+                   ('add_achievement', dict(destination='B8', achievement=addition)),
+                   ('move_achievement', dict(destination='B7')),
                    ('edit_passages', dict(changes=[dict(old_text='Inventory Tool', new_text='Inventory Search'),
                                                   dict(old_text='Boston, MA', new_text='Boston, Massachusetts')]))]
         replies = [{'message': {'role': 'assistant', 'tool_calls': [
             {'function': {'name': name, 'arguments': args}}]}} for name, args in actions]
+        def decide(*args, **kwargs):
+            response = replies.pop(0)
+            fn = response['message']['tool_calls'][0]['function']
+            if fn['name'] == 'move_achievement':
+                fn['arguments']['achievement_id'] = next(iter(kwargs['draft']['additions']))
+                self.assertEqual(fn['arguments'], kwargs['move'])
+            return response
+
         show = agent.show_resume
         previews = []
 
@@ -56,7 +64,7 @@ class PreviewTests(unittest.TestCase):
                       'oh my bad, add it to the 2nd bullet, not first', '/approve',
                       'Rename the project and expand MA', '/reject', '/quit']
             with (patch.object(agent, 'ROOT', Path(tmp)), patch.object(agent, 'show_resume', check),
-                  patch.object(agent, 'chat', side_effect=replies) as model,
+                  patch.object(agent, 'chat', side_effect=decide) as model,
                   patch('builtins.input', side_effect=inputs) as prompt):
                 agent.run_application(args, user)
             events = [json.loads(line) for line in next(Path(tmp).rglob('trace.jsonl')).read_text(encoding='utf8').splitlines()]
@@ -64,8 +72,8 @@ class PreviewTests(unittest.TestCase):
             self.assertEqual(model.call_count, len(actions))
             self.assertEqual(prompt.call_count, len(inputs))
             self.assertEqual(len(previews), 4)
-            self.assertNotIn('reducing latency', previews[0])
-            self.assertIn('reduced latency', previews[1])
+            self.assertNotIn('latency', previews[0])
+            self.assertIn(sql + ' ' + addition, ' '.join(previews[1].split()))
             fixed = ' '.join(previews[2].split())
             self.assertIn(sql, fixed)
             self.assertIn(new, fixed)

@@ -41,29 +41,33 @@ def schema(name, description, properties):
         'required': list(properties)}}}
 
 def chat(messages, model, multi_job=False, two_sites=False, normal=False, discussion_only=False,
-         reviewing=False, move=None):
+         reviewing=False, move=None, draft=None, can_undo=False, request_text=""):
     tool_list = TOOLS + (MULTI_JOB_TOOLS if multi_job else []) + (TWO_SITE_TOOLS if two_sites else [])
     if normal:
-        tool_list = tool_list + [
-            ('preview_resume', "Open the current job's latest tailored resume PDF.", {}),
-            ('edit_resume', 'Replace one exact passage in the active tailored resume with the requested wording, then open the revised PDF. Copy the exact existing passage from the resume text. Ask the user when the target is ambiguous.', {'old_text': 'string', 'new_text': 'string'}),
-        ]
+        from resume_edits import EDIT_TOOLS, edit_choices
         if reviewing:
-            tool_list = [t for t in tool_list if t[0] in ('edit_resume', 'preview_resume')]
-        if not move:
-            tool_list.append(('edit_passages', 'Apply multiple related replacements together to the same current draft.', {'changes': 'array'}))
-        else:
-            tool_list = [t for t in tool_list if t[0] == 'edit_resume']
+            tool_list = []
+        tool_list.append(('preview_resume', 'Open the current draft for review.', {}))
+        if draft:
+            for action, (description, fields) in EDIT_TOOLS.items():
+                if action == 'undo_edit' and not can_undo:
+                    continue
+                if 'achievement_id' in fields and not draft['additions']:
+                    continue
+                if ('destination' in fields or 'bullet_id' in fields) and not draft['bullets']:
+                    continue
+                tool_list.append((action, description, fields))
+            focused, allowed = edit_choices(request_text, draft, move)
+            tool_list = [t for t in tool_list if t[0] in allowed or
+                         (t[0] not in EDIT_TOOLS and not focused)]
     body = {'model': model, 'messages': messages, 'tools': [schema(*t) for t in tool_list], 'stream': False}
     if two_sites:
         choices = {name: params for name, _, params in tool_list}
         choices['report'] = {}
         if normal:
             choices['reply'] = {'text': 'string'}
-        if reviewing:
-            choices.pop('report')
-        if move:
-            choices = {'edit_resume': choices['edit_resume']}
+        if reviewing or (normal and draft and focused):
+            choices.pop('report', None)
         if normal and discussion_only:
             choices = {'reply': {'text': 'string'}}
         variants = []
@@ -74,8 +78,10 @@ def chat(messages, model, multi_job=False, two_sites=False, normal=False, discus
                 properties['changes'].update(minItems=1, items={
                     'type': 'object', 'properties': {k: {'type': 'string'} for k in ('old_text', 'new_text')},
                     'required': ['old_text', 'new_text'], 'additionalProperties': False})
-            if move and name == 'edit_resume':
-                properties['old_text']['enum'] = [move['target']]
+            for field in ('bullet_id', 'destination', 'achievement_id'):
+                if field in properties and draft:
+                    options = draft['additions'] if field == 'achievement_id' else draft['bullets']
+                    properties[field]['enum'] = [move[field]] if move else list(options)
             variants.append({'type': 'object', 'properties': properties, 'required': list(properties), 'additionalProperties': False})
         history = []
         for m in messages:
@@ -313,7 +319,7 @@ def run_application(args, applicant=None):
     conversation_mode = args.multi_job or args.two_sites
     site_urls = {'site-a': args.site_url, 'site-b': args.second_site_url} if args.two_sites else {}
     if applicant:
-        from resume_edits import move_target, propose
+        from resume_edits import EDIT_TOOLS, describe, load_draft, ordinal_move, propose
         site_urls = applicant.sites
     if args.instruction is None:
         args.instruction = ('Help me with the simulated job applications. Wait for my instructions about each job.'
@@ -330,7 +336,7 @@ def run_application(args, applicant=None):
     if args.multi_job:
         system_instruction += ' The page contains separate applications for Job A and Job B. When the user asks you to open or return to a job, use switch_job to display that job, then inspect the active application and follow the user’s instructions. The conversation can continue after you respond.'
     elif applicant:
-        system_instruction += (' When the applicant asks to see or review a tailored resume, first use tailor_resume and then preview_resume. To change specific resume wording, use edit_resume with the exact existing passage and requested replacement. Do not edit an application form for a resume edit. Both preview_resume and edit_resume show the draft and end your turn for applicant review. Do not submit unless asked. Work only on jobs whose local URL the applicant supplied. Use open_site with that URL to change tabs before acting. '
+        system_instruction += (' When the applicant asks to see or review a tailored resume, first use tailor_resume and then preview_resume. Use add_achievement for new facts, move_achievement for corrections to their placement, remove_achievement to delete an addition, rewrite_bullet for rephrasing, and undo_edit to revert. Never rewrite a bullet to move a fact. Use the displayed position within the requested section, not the number in an ID. Ask via reply when unclear. Never edit application fields for a resume edit. Each edit opens the draft and pauses for review. Do not submit unless asked. Work only on jobs whose local URL the applicant supplied. Use open_site with that URL to change tabs before acting. '
                                'Use the attached resume_path for tailoring on the active page; upload the returned tailored_path when asked. '
                                'Applicants can attach a file with /resume <path>. Ask for missing details. Never assume an example identity.')
     elif args.two_sites:
@@ -351,6 +357,7 @@ def run_application(args, applicant=None):
         site_pages = {active_site: page} if args.two_sites else {}
         tailored_paths = {}
         history = {}
+        drafts = {}
         pending = set()
         request_text = args.instruction
         move = None
@@ -398,6 +405,7 @@ def run_application(args, applicant=None):
                                 pending.discard(active_site)
                                 if not approved:
                                     stack.pop()
+                                    drafts[active_site] = load_draft(revision.before)
                                     tailored_paths['@tailored/' + active_site] = str(revision.before)
                                     tailored_paths.pop('@preview/' + active_site, None)
                                     if previously_pending:
@@ -414,7 +422,7 @@ def run_application(args, applicant=None):
                             user_message = ''
                         elif stack and not re.search(r"just discuss|only discuss|do not change|don't change", user_message, re.I):
                             try:
-                                move = move_target(user_message, stack[-1][0])
+                                move = ordinal_move(user_message, drafts[active_site])
                             except ValueError as exc:
                                 log('unresolved_correction', {'request': user_message, 'reason': str(exc)})
                                 print(exc)
@@ -432,28 +440,28 @@ def run_application(args, applicant=None):
                 conversation_state = snapshot(f'{turn:03d}-before-next-message')
                 log('conversation_state', conversation_state)
                 messages.append({'role': 'user', 'content': 'Current visible simulated page and available controls:\n' + json.dumps(conversation_state, ensure_ascii=False)})
-                if applicant and not stack and '@preview/' + active_site in tailored_paths:
-                    messages.append({'role': 'user', 'content': 'Current request: ' + user_message +
-                                     '. For resume edits preserve the applicant?s specific wording and facts, even if '
-                                     'another bullet seems a better fit. Do not substitute a different achievement.'})
-                if applicant and stack:
-                    last = stack[-1][0]
-                    context = {'job': active_site, 'last_changes': last.changes,
-                               'current_resume': last.after.read_text(encoding='utf8')}
+                if applicant and active_site in drafts:
+                    context = {'job': active_site, 'current_request': user_message,
+                               'draft': describe(drafts[active_site])}
+                    if stack:
+                        context['last_changes'] = stack[-1][0].changes
                     if move:
-                        context['move'] = move
-                        context['instruction'] = ('Restore is automatic. Rewrite only target to include the applicant fact in prior_request, ignoring its old bullet number. Prefer that wording over the last rewrite '
-                                                  'if different. Retain the existing target facts.')
-                    elif active_site in pending:
-                        context['instruction'] = ('Only discuss or revise the pending draft. For application actions explain '
-                                                  'that the applicant must first type /approve or /reject.')
+                        context['requested_move'] = move
+                    if active_site in pending:
+                        context['review'] = 'For application actions ask the user to type /approve or /reject first.'
                     messages.append({'role': 'user', 'content': json.dumps(context, ensure_ascii=False)})
                 return True
 
             while turns_in_request < args.max_turns:
                 turn += 1
                 turns_in_request += 1
-                response = chat(messages, args.model, multi_job=args.multi_job, two_sites=args.two_sites, normal=True, discussion_only=discussion_only, reviewing=active_site in pending, move=move) if applicant else chat(messages, args.model, multi_job=args.multi_job, two_sites=args.two_sites)
+                options = {}
+                if applicant:
+                    stack = history.get(active_site, [])
+                    options = dict(normal=True, discussion_only=discussion_only, reviewing=active_site in pending,
+                                   move=move, draft=drafts.get(active_site), can_undo=bool(stack and stack[-1][0].undo_to),
+                                   request_text=request_text)
+                response = chat(messages, args.model, multi_job=args.multi_job, two_sites=args.two_sites, **options)
                 log('model_response', response)
                 if response.get('decision_error'):
                     messages.append({'role': 'user', 'content': 'Invalid action: ' + response['decision_error']})
@@ -534,7 +542,7 @@ def run_application(args, applicant=None):
                         messages.append({'role': 'tool', 'tool_name': name, 'content': json.dumps(result)})
                         continue
                     try:
-                        if active_site in pending and name not in ('preview_resume', 'edit_resume', 'edit_passages'):
+                        if active_site in pending and name != 'preview_resume' and name not in EDIT_TOOLS:
                             raise ValueError('Review the edited draft with /approve or /reject first.')
                         params = dict(params)
                         if 'selector' not in params and isinstance(params.get('field'), str):
@@ -566,6 +574,9 @@ def run_application(args, applicant=None):
                             previous_preview = tailored_paths.get('@preview/' + active_site) if applicant else None
                             result = tailor_resume_for_page(page, source_path, run, preferences)
                             handle = '@tailored/' + active_site
+                            if applicant:
+                                drafts[active_site] = load_draft(result['tailored_path'])
+                                result['draft'] = describe(drafts[active_site])
                             history.pop(active_site, None)
                             tailored_paths[handle] = result['tailored_path']
                             result['artifact_path'] = result['tailored_path']
@@ -574,7 +585,7 @@ def run_application(args, applicant=None):
                                 messages.append({'role': 'user', 'content': 'The resume has been revised. Call preview_resume to show the latest version to the applicant.'})
                             result['before'] = {k: result['before'][k] for k in ('score', 'coverage_percent', 'prominence_percent')}
                             result['after'] = {k: result['after'][k] for k in ('score', 'coverage_percent', 'prominence_percent')}
-                        elif name in ('preview_resume', 'edit_resume', 'edit_passages') and applicant:
+                        elif applicant and (name == 'preview_resume' or name in EDIT_TOOLS):
                             handle = '@tailored/' + active_site
                             artifact = tailored_paths.get(handle)
                             if not artifact or not Path(artifact).is_file():
@@ -583,8 +594,8 @@ def run_application(args, applicant=None):
                             revision = None
                             changes = stack[-1][0].changes if active_site in pending else []
                             if name != 'preview_resume':
-                                changes = params['changes'] if name == 'edit_passages' else [params]
-                                revision = propose(artifact, changes, move, request_text)
+                                revision = propose(artifact, name, params, request_text,
+                                                   stack[-1][0] if stack else None, move)
                                 artifact = str(revision.after)
                                 changes = revision.changes
                             content = Path(artifact).read_text(encoding='utf8')
@@ -592,10 +603,11 @@ def run_application(args, applicant=None):
                             employer = page.title()
                             show_resume(browser_context, pdf_path, content, employer, changes)
                             if revision:
+                                drafts[active_site] = load_draft(artifact)
                                 stack.append((revision, active_site in pending))
                                 pending.add(active_site)
                                 tailored_paths[handle] = artifact
-                                log('resume_edited', {'site': active_site, 'changes': changes, 'path': artifact,
+                                log('resume_edited', {'site': active_site, 'operation': name, 'draft': describe(drafts[active_site]), 'changes': changes, 'path': artifact,
                                                       'previous': str(revision.before), 'pdf_verified': True})
                             tailored_paths['@preview/' + active_site] = str(pdf_path)
                             result = {'site': active_site, 'pdf_path': str(pdf_path),
@@ -649,10 +661,10 @@ def run_application(args, applicant=None):
                     log('tool_result', {'name': name, 'result': result})
                     messages.append({'role': 'tool', 'tool_name': name, 'content': json.dumps(result, ensure_ascii=False)})
                     log('state', snapshot(f'{turn:03d}-{index}-after'))
-                    if applicant and (name in ('edit_resume', 'edit_passages') or
+                    if applicant and (name in EDIT_TOOLS or
                                       (name == 'preview_resume' and isinstance(result, dict))):
                         if isinstance(result, str):
-                            print(result, 'No revision activated. Please clarify the requested change.')
+                            print('Draft unchanged.', result.removeprefix('Tool error: '))
                         review_ready = True
                         break
                     if args.pause_after_action and name not in ('inspect_page', 'ask_user'):
