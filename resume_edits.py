@@ -57,6 +57,8 @@ EDIT_TOOLS = {
     'rewrite_bullet': ('Rephrase one base bullet without its marker or tracked additions.',
                        {'bullet_id': 'string', 'text': 'string'}),
     'undo_edit': ('Revert the last edit for this job.', {}),
+    'improve_wording': ('Rephrase the most job-relevant bullets in the job\'s own terms. The harness writes '
+                        'and checks every change against the resume; nothing new is added.', {}),
     'edit_passages': ('Replace non-bullet passages only.', {'changes': 'array'}),
 }
 
@@ -82,6 +84,10 @@ def render(draft):
     lines = draft['lines'].copy()
     for item in draft['additions'].values():
         index = draft['bullets'][item['bullet_id']]
+        # Append after the bullet's indented continuation lines, so a wrapped claim stays whole.
+        while (index + 1 < len(lines) and lines[index + 1][:1].isspace() and lines[index + 1].strip()
+               and not BULLET.match(lines[index + 1])):
+            index += 1
         lines[index] += ' ' + item['text']
     return '\n'.join(lines) + '\n'
 
@@ -159,7 +165,7 @@ def ordinal_move(request, draft):
     return matches[0]
 
 
-def propose(path, action, params, request, previous=None, expected=None):
+def propose(path, action, params, request, previous=None, expected=None, guard=None):
     path = Path(path)
     draft = load_draft(path)
     before = render(draft)
@@ -184,6 +190,15 @@ def propose(path, action, params, request, previous=None, expected=None):
                 if i in bullets.values() or BULLET.match(new):
                     raise ValueError('Please identify the bullet and the change you want.')
                 draft['lines'][i] = new
+    elif action == 'rewrite_bullets':  # several checked rewrites from improve_wording, reviewed as one revision
+        for key, value in params['rewrites'].items():
+            if key not in bullets:
+                raise ValueError('Which bullet should I rephrase?')
+            i = bullets[key]
+            text = single_line(value)
+            if any(normal(text) == normal(draft['lines'][j]) for j in bullets.values() if i != j):
+                raise ValueError('This would duplicate another bullet. Which wording should I use?')
+            draft['lines'][i] = BULLET.match(draft['lines'][i])[1] + text
     elif action == 'rewrite_bullet':
         key = params['bullet_id']
         if key not in bullets:
@@ -223,6 +238,8 @@ def propose(path, action, params, request, previous=None, expected=None):
     changes = [dict(old_text=a, new_text=b) for a, b in zip(before.splitlines(), updated.splitlines()) if a != b]
     if not changes or (action == 'move_achievement' and len(changes) != 2):
         raise ValueError('The proposed edit would not change the expected lines.')
+    if guard is not None:  # resume_integrity: unsupported claims, attribution, preferences
+        guard(action, params, load_draft(path), draft, before, updated)
     output = path.parent.parent / uuid.uuid4().hex / 'tailored_resume.txt'
     output.parent.mkdir()
     output.write_bytes(updated.encode('utf8'))
@@ -240,6 +257,9 @@ def edit_choices(request, draft, move):
         return True, set()
     if re.search(r'\b(undo|revert)\b', text):
         return True, {'undo_edit'}
+    if re.search(r'\b(improve|strengthen|stronger|impressive|better|tailor (?:the )?wording|optimi[sz]e|punchier)\b', text) \
+            and not re.search(r'\b(first|second|third|fourth|fifth|last|\d+(?:st|nd|rd|th))\b', text):
+        return True, {'improve_wording'}
     if re.search(r'\b(rewrite|rephrase|reword|polish|shorten|rework|restate|replace)\b', text):
         return True, {'rewrite_bullet', 'edit_passages'}
     bullet = re.search(r'\b(bullets?|points?)\b', text)

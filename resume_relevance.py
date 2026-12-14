@@ -153,18 +153,25 @@ def score_resume(text, requirements):
             'requirements': evidence}
 
 
-def tailor_text(source, requirements, education_first=False, preserve_wording=False):
+def tailor_text(source, requirements, education_first=False, preserve_wording=False, **extra):
     from resume_claims import tailor_blocks
-    return tailor_blocks(source, requirements, education_first, preserve_wording)
+    return tailor_blocks(source, requirements, education_first, preserve_wording, **extra)
 
 
 def build_comparison(source, jd, job_id='custom', filename='resume.txt', preferences=None):
     preferences = {} if preferences is None else preferences
     allowed = {'education_first', 'preserve_wording'}
+    # Optional applicant constraints from resume_integrity; reported separately so existing fields keep their shape.
+    extra = {k: preferences[k] for k in ('keep_order', 'protected_terms', 'frozen_sections', 'highlight_skills') if isinstance(preferences, dict) and k in preferences}
+    if (type(extra.get('keep_order', False)) is not bool or type(extra.get('highlight_skills', False)) is not bool
+            or any(not isinstance(extra.get(k, []), (list, tuple)) or not all(isinstance(x, str) for x in extra.get(k, []))
+                   for k in ('protected_terms', 'frozen_sections'))):
+        raise ValueError('keep_order must be a boolean; protected_terms and frozen_sections must be lists of strings.')
+    preferences = {k: v for k, v in preferences.items() if k not in extra} if isinstance(preferences, dict) else preferences
     if not isinstance(preferences, dict) or any(k not in allowed or type(v) is not bool for k, v in preferences.items()):
         raise ValueError('Resume preferences must be named booleans: education_first and preserve_wording.')
     requirements = requirements_from_jd(jd)
-    tailored, provenance = tailor_text(source, requirements, **preferences)
+    tailored, provenance = tailor_text(source, requirements, **preferences, **extra)
     before, after = score_resume(source, requirements), score_resume(tailored, requirements)
     report = {'version': 'source-block-preferences-v4', 'job_id': job_id, 'source_filename': filename,
             'source_sha256': sha256(source.encode()), 'jd_sha256': sha256(jd.encode()),
@@ -178,6 +185,8 @@ def build_comparison(source, jd, job_id='custom', filename='resume.txt', prefere
             'limitations': 'Lexical diagnostic, not an ATS score or hiring probability. Curated vocabulary only; no inference of years, seniority, degree equivalence or semantic entailment. Negated/uncertain clauses receive no credit. Tailoring only reorders existing sections/bullets and normalizes explicit technology spellings; it cannot fill qualification gaps. Extracted PDF/DOCX layout is not preserved. Review the text and provenance before use.'}
 
     report['preferences'] = {name: preferences.get(name, False) for name in sorted(allowed)}
+    if extra:
+        report['extra_preferences'] = {k: (sorted(v) if isinstance(v, (list, tuple)) else v) for k, v in extra.items()}
     report['score_interpretation'] = (f"Presentation/relevance index {before['score']:.2f} → {after['score']:.2f}; "
         f"qualification coverage {before['coverage_percent']:.2f}% → {after['coverage_percent']:.2f}%. "
         'Ordering can change prominence, not candidate qualifications. User constraints take priority over maximizing this index.')

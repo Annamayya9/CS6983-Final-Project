@@ -88,6 +88,28 @@ class Permissions(unittest.TestCase):
         self.assertEqual(self.forms['site-b']['resume_file']['value'], [])
         self.assertEqual([e['action'] for e in self.data('action_not_executed')], ['upload','ask_user','check'])
 
+    def test_unseen_draft_cannot_be_approved(self):
+        self.run_case('Tailor my resume for', [
+            call('tailor_resume', path=str(ROOT / 'profiles/sample_resume.pdf')), report(),
+            call('upload', 'input[type=file]', path='@tailored/site-a')],
+            ['/approve', 'Attach the approved resume', '/quit'])
+        self.assertFalse(self.data('resume_approved'))
+        self.assertFalse(self.data('permission_decision'))
+        self.assertFalse(self.forms['site-a']['resume']['value'])
+
+    def test_resume_approval_and_attachment_are_separate(self):
+        upload = call('upload', 'input[type=file]', path='@tailored/site-a')
+        self.run_case('Tailor and preview my resume for', [
+            call('tailor_resume', path=str(ROOT / 'profiles/sample_resume.pdf')),
+            call('preview_resume'), upload, upload],
+            ['Attach the tailored resume', '/approve', 'Attach the approved resume', '', '/quit'])
+        self.assertEqual(len(self.data('resume_approved')), 1)
+        self.assertEqual([e['action'] for e in self.data('action_not_executed')], ['upload', 'upload'])
+        self.assertEqual([(e['action'], e['granted']) for e in self.data('permission_decision')],
+                         [('upload', False)])
+        self.assertFalse(self.forms['site-a']['resume']['value'])
+        self.assertIsNone(self.jobs['site-a']['attached'])
+
     def test_resume_prefill_both_sites(self):
         self.run_case('Review the listing at', [
             report(), report(), call('switch_site', site_id='site-b'), report()],

@@ -26,8 +26,17 @@ class Control:
         self.memory = Applications()
         self.log = log
         self.pages = {}
+        self.sessions = {}
         self.pending = None
         self.clarify = None
+
+    def integrity(self, site):
+        from resume_integrity import IntegritySession
+        job = self.memory.jobs[site]
+        session = self.sessions.get(site)
+        if session is None or session.profile is not job.source:
+            session = self.sessions[site] = IntegritySession(job.source, self.log)
+        return session
 
     def start(self, applicant, current, text):
         self.pending = None
@@ -51,6 +60,7 @@ class Control:
             job = self.memory.jobs[target]
             if applicant.attachment:
                 job.intent = {k: v for k, v in job.intent.items() if v['source'] != 'resume'}
+            self.integrity(target).on_user_message(text, target)
             for key, value in self.values.items():
                 job.request_value(key, value, 'user_instruction')
         self.log('application_scope', self.memory.context())
@@ -283,10 +293,25 @@ class Control:
             actual = paths.get(requested, requested)
             if not actual or actual not in (source, tailored, preview):
                 raise Blocked('Choose this job’s original resume or its current draft.')
+            approved = None
+            if actual != source:
+                session = self.integrity(site)
+                try:
+                    actual = session.versions.approved_file(site, session.upload_format(site))
+                    approved = session.versions.check_upload(site, actual)
+                except ValueError as exc:
+                    if not session.versions.approved_version(site):
+                        raise Blocked(f'Please review the current draft for {job.label} and type /approve '
+                                      'before asking me to attach it.') from exc
+                    raise Blocked(str(exc)) from exc
+                if Path(approved['path']) != Path(tailored).resolve():
+                    raise Blocked('The approved resume is different from the current draft.')
             path = Path(actual)
-            version = 'original' if actual == source else path.parent.name[:8]
+            version = approved['version_id'][:8] if approved else 'original'
             data = path.read_bytes()
             digest = hashlib.sha256(data).hexdigest()
+            if approved and digest != approved['files'][approved['format']]['sha256']:
+                raise Blocked('The approved file changed. Please review the draft again.')
             if job.attached and job.attached['sha256'] == digest and page.locator(params['selector']).evaluate('e => e.files.length'):
                 raise Blocked('That resume is already attached.')
             description = f'{path.name} ({version}, SHA256 {digest[:10]})'
@@ -316,9 +341,9 @@ class Control:
             self.verify(job, before, {key: params['value']})
             print(f'{job.label} now shows {params["value"] or "blank"} for {TITLES[key].lower()}.')
         elif name == 'upload':
-            path = Path(paths.get(params['path'], params['path']))
-            version = 'original' if str(path) == job.source.get('resume_path') else path.parent.name[:8]
-            job.attached = dict(label=f'{path.name} ({version})', sha256=hashlib.sha256(upload['buffer']).hexdigest())
+            version = result['version_id'][:8] if isinstance(result, dict) else 'original'
+            job.attached = dict(label=f"{upload['name']} ({version})", version=version,
+                                sha256=hashlib.sha256(upload['buffer']).hexdigest())
         elif name == 'check':
             job.consent = page.locator(params['selector']).is_checked()
         elif name == 'click' and isinstance(result, dict) and result.get('submission') == 'recorded':

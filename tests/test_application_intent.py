@@ -52,3 +52,18 @@ class IntentTests(unittest.TestCase):
                                       'and work history to Engineering intern.')[1],
                          dict(name='Alex Example', email='name@example.test', education='BS',
                               duration='6 months', experience='Engineering intern'))
+
+    def test_resume_preferences_follow_requested_employer(self):
+        self.user.profile = {'resume_path': 'first.pdf'}
+        self.control.start(self.user, 'site-a', 'Open Example Labs')
+        self.control.start(self.user, 'site-a', 'For Sample Analytics, upload it as a Word file.')
+        a = self.control.integrity('site-a')
+        b = self.control.integrity('site-b')
+        self.assertEqual(a.upload_format('site-a'), 'pdf')
+        self.assertEqual(b.upload_format('site-b'), 'docx')
+        self.user.attachment = True
+        self.user.profile = {'resume_path': 'replacement.txt'}
+        self.control.start(self.user, 'site-b', '/resume')
+        self.assertIs(self.control.integrity('site-a'), a)
+        self.assertIsNot(self.control.integrity('site-b'), b)
+        self.assertEqual(self.control.integrity('site-b').upload_format('site-b'), 'txt')

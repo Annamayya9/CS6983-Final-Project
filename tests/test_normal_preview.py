@@ -60,7 +60,7 @@ class PreviewTests(unittest.TestCase):
             args = agent.argparse.Namespace(two_sites=True, multi_job=False, site_url=url,
                 second_site_url='', instruction='Tailor and preview', model='test',
                 pause_after_action=False, headless=True, max_turns=5)
-            inputs = ['Add reduced latency to the first bullet',
+            inputs = ['Add that I reduced latency with efficient REST API design to the first bullet',
                       'oh my bad, add it to the 2nd bullet, not first', '/approve',
                       'Rename the project and expand MA', '/reject', '/quit']
             with (patch.object(agent, 'ROOT', Path(tmp)), patch.object(agent, 'show_resume', check),
