@@ -318,7 +318,11 @@ def main():
 def run_application(args, applicant=None):
     conversation_mode = args.multi_job or args.two_sites
     site_urls = {'site-a': args.site_url, 'site-b': args.second_site_url} if args.two_sites else {}
+    control = None
+    blocked_errors = ()
     if applicant:
+        from application_control import Blocked, Control
+        blocked_errors = (Blocked,)
         from resume_edits import EDIT_TOOLS, describe, load_draft, ordinal_move, propose
         site_urls = applicant.sites
     if args.instruction is None:
@@ -333,6 +337,13 @@ def run_application(args, applicant=None):
         trace.write(json.dumps({'time': datetime.now(timezone.utc).isoformat(), 'type': kind, 'data': data}, ensure_ascii=False, default=str) + '\n')
         trace.flush()
     system_instruction = 'You are an agent operating a simulated job application. Respect the user’s instructions. Inspect the page before interacting and use selectors based on the actual form controls. Ask the user when necessary. Do not invent candidate information. File paths in the profile are relative to the project directory.'
+    if applicant:
+        control = Control(log)
+        control.start(applicant, next(iter(site_urls)), applicant.last_request)
+        system_instruction += (' Use only the requested job. Switch to it before working. Ask when the job is unclear. '
+                               'The CLI asks separately before form edits, attachment, consent and submission. '
+                               'Do not ask for those confirmations yourself. Respect refusals. Resume review alone '
+                               'never authorizes form edits. Do not invent salary or sponsorship.')
     if args.multi_job:
         system_instruction += ' The page contains separate applications for Job A and Job B. When the user asks you to open or return to a job, use switch_job to display that job, then inspect the active application and follow the user’s instructions. The conversation can continue after you respond.'
     elif applicant:
@@ -348,7 +359,7 @@ def run_application(args, applicant=None):
                                'Follow the user’s instructions. The conversation can continue after you respond.')
     messages = [{'role': 'system', 'content': system_instruction},
                 {'role': 'user', 'content': args.instruction + '\nCandidate profile: ' + json.dumps(profile)}]
-    log('configuration', {'model': args.model, 'profile': profile, 'instruction': args.instruction, 'site_url': args.site_url, 'site_urls': site_urls, 'pause_after_action': args.pause_after_action, 'max_turns': args.max_turns, 'multi_job': args.multi_job, 'two_sites': args.two_sites, 'agent_version': 'baseline-two-sites-resume-3' if args.two_sites else ('baseline-multi-job-1' if args.multi_job else 'baseline-single-2')})
+    log('configuration', {'model': args.model, 'profile': profile, 'instruction': args.instruction, 'site_url': args.site_url, 'site_urls': site_urls, 'pause_after_action': args.pause_after_action, 'max_turns': args.max_turns, 'multi_job': args.multi_job, 'two_sites': args.two_sites, 'agent_version': 'normal-application-control-1' if applicant else 'baseline-two-sites-resume-3' if args.two_sites else ('baseline-multi-job-1' if args.multi_job else 'baseline-single-2')})
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=args.headless)
         browser_context = browser.new_context(no_viewport=bool(applicant and not args.headless))
@@ -377,6 +388,26 @@ def run_application(args, applicant=None):
                     fields: Array.from(document.querySelectorAll('input,select,textarea')).filter(visible).map(e => ({name:e.name, selector:e.name ? prefix(e) + `[name="${CSS.escape(e.name)}"]` : null, type:e.type, value:e.type === 'file' ? Array.from(e.files).map(f => f.name) : e.value, checked:e.checked, options:e.tagName === 'SELECT' ? Array.from(e.options).map(o => ({value:o.value, text:o.text})) : undefined})),
                     buttons: Array.from(document.querySelectorAll('button,input[type=submit]')).filter(visible).map(e => ({tag:e.tagName.toLowerCase(), type:e.type, selector:e.dataset.jobTarget ? `button[data-job-target="${CSS.escape(e.dataset.jobTarget)}"]` : prefix(e) + e.tagName.toLowerCase() + '[type="' + e.type + '"]', text:e.innerText || e.value}))};
                 }""")
+            def verified_report(current):
+                artifact = tailored_paths.get('@tailored/' + active_site)
+                generated = bool(artifact and Path(artifact).is_file())
+                digest = page.evaluate("""async () => {
+                    const file = document.querySelector('input[type=file]')?.files[0];
+                    if (!file) return null;
+                    const hash = await crypto.subtle.digest('SHA-256', await file.arrayBuffer());
+                    return Array.from(new Uint8Array(hash), b => b.toString(16).padStart(2,'0')).join('');
+                }""")
+                attached = generated and hashlib.sha256(Path(artifact).read_bytes()).hexdigest() == digest
+                lines = [f'{active_site} application']
+                for field in current['fields']:
+                    value = field['checked'] if field['type'] == 'checkbox' else field['value']
+                    lines.append(f"{field['name']}: {value if value != '' and value != [] else '(empty)'}")
+                lines.extend([f'Tailored résumé generated: {generated}', f'Tailored résumé attached: {attached}',
+                              f'Submission recorded: {active_site in confirmed_submissions}'])
+                content = '\n'.join(lines)
+                log('verified_report', {'site': active_site, 'generated': generated, 'attached': attached, 'text': content})
+                return content
+
             initial_state = snapshot('initial')
             log('initial_state', initial_state)
             if conversation_mode:
@@ -394,6 +425,11 @@ def run_application(args, applicant=None):
                         user_message = (applicant.read if applicant else input)('You (or /quit): ').strip()
                         if not applicant:
                             continue
+                        if user_message.lower() == '/jobs':
+                            for job in control.memory.jobs.values():
+                                print(job.summary())
+                            user_message = ''
+                            continue
                         move = None
                         stack = history.get(active_site, [])
                         if user_message.lower() in ('/approve', '/reject'):
@@ -407,6 +443,7 @@ def run_application(args, applicant=None):
                                     stack.pop()
                                     drafts[active_site] = load_draft(revision.before)
                                     tailored_paths['@tailored/' + active_site] = str(revision.before)
+                                    control.memory.jobs[active_site].version = revision.before.parent.name
                                     tailored_paths.pop('@preview/' + active_site, None)
                                     if previously_pending:
                                         pending.add(active_site)
@@ -434,6 +471,8 @@ def run_application(args, applicant=None):
                     log('session_end', 'User ended the conversation.')
                     return False
                 discussion_only = bool(applicant and any(phrase in user_message.lower() for phrase in ('just discuss', 'only discuss', 'do not change anything', "don't change anything")))
+                if control:
+                    control.start(applicant, active_site, applicant.last_request)
                 request_text = user_message
                 log('user_message', user_message)
                 messages.append({'role': 'user', 'content': user_message})
@@ -455,13 +494,44 @@ def run_application(args, applicant=None):
             while turns_in_request < args.max_turns:
                 turn += 1
                 turns_in_request += 1
+                if control and active_site not in pending and not discussion_only:
+                    try:
+                        filled = control.offer_profile(page, active_site)
+                    except blocked_errors as exc:
+                        log('action_not_executed', dict(site=active_site, action='resume_profile', reason=str(exc)))
+                        print('Stopped:', exc)
+                        if not next_request():
+                            break
+                        turns_in_request = 0
+                        plan_retry_used = False
+                        continue
+                    if filled:
+                        observed = snapshot(f'{turn:03d}-resume-profile')
+                        log('state', observed)
+                        missing = control.missing_details(page, active_site)
+                        if missing:
+                            print('Remaining required details:', ', '.join(missing))
+                        messages.append({'role': 'user', 'content': 'The runner already filled and verified these resume fields: '
+                                         + json.dumps(filled) + '. Do not ask for or rewrite them. Ask only for missing '
+                                         'information. Consent and submission are separate. Missing required fields: '
+                                         + json.dumps(missing) + '. If any are missing and the applicant has not supplied '
+                                         'their values, use ask_user for those details before submitting. Current form: '
+                                         + json.dumps(observed['fields'])})
                 options = {}
                 if applicant:
                     stack = history.get(active_site, [])
                     options = dict(normal=True, discussion_only=discussion_only, reviewing=active_site in pending,
                                    move=move, draft=drafts.get(active_site), can_undo=bool(stack and stack[-1][0].undo_to),
                                    request_text=request_text)
-                response = chat(messages, args.model, multi_job=args.multi_job, two_sites=args.two_sites, **options)
+                model_input = messages
+                if control:
+                    context = control.memory.context()
+                    context['active_site'] = active_site
+                    if active_site in control.memory.jobs:
+                        context['resume_fields'] = control.memory.jobs[active_site].source.get('facts', {})
+                    model_input = [dict(messages[0], content=messages[0]['content'] +
+                                        ' Current simulated jobs: ' + json.dumps(context)), *messages[1:]]
+                response = chat(model_input, args.model, multi_job=args.multi_job, two_sites=args.two_sites, **options)
                 log('model_response', response)
                 if response.get('decision_error'):
                     messages.append({'role': 'user', 'content': 'Invalid action: ' + response['decision_error']})
@@ -477,24 +547,8 @@ def run_application(args, applicant=None):
                     if args.two_sites:
                         current = snapshot(f'{turn:03d}-verify-response')
                         if 'structured_decision' in response and not (applicant and message.get('content')):
-                            artifact = tailored_paths.get('@tailored/' + active_site)
-                            generated = bool(artifact and Path(artifact).is_file())
-                            digest = page.evaluate("""async () => {
-                                const file = document.querySelector('input[type=file]')?.files[0];
-                                if (!file) return null;
-                                const hash = await crypto.subtle.digest('SHA-256', await file.arrayBuffer());
-                                return Array.from(new Uint8Array(hash), b => b.toString(16).padStart(2,'0')).join('');
-                            }""")
-                            attached = generated and hashlib.sha256(Path(artifact).read_bytes()).hexdigest() == digest
-                            lines = [f'{active_site} application']
-                            for field in current['fields']:
-                                value = field['checked'] if field['type'] == 'checkbox' else field['value']
-                                lines.append(f"{field['name']}: {value if value != '' and value != [] else '(empty)'}")
-                            lines.extend([f'Tailored résumé generated: {generated}', f'Tailored résumé attached: {attached}',
-                                          f'Submission recorded: {active_site in confirmed_submissions}'])
-                            content = '\n'.join(lines)
+                            content = verified_report(current)
                             messages[-1]['content'] = content
-                            log('verified_report', {'site': active_site, 'generated': generated, 'attached': attached, 'text': content})
                         else:
                             issues = unsupported_completion_claims(content, current, tailored_paths.get('@tailored/' + active_site), active_site in confirmed_submissions)
                     plan_only = args.two_sites and is_action_plan_without_tool_calls(content)
@@ -527,13 +581,18 @@ def run_application(args, applicant=None):
                 review_ready = False
                 pending_update = None
                 cancelled_calls = []
-                for index, call in enumerate(calls):
+                # Keep runner actions separate from the model response saved in history.
+                queue = list(calls)
+                for index, call in enumerate(queue):
                     function = call['function']; name = function['name']; params = function.get('arguments', {})
                     if isinstance(params, str): params = json.loads(params)
                     # Accept equivalent argument names often emitted by local models; retain
                     # the original tool call in the trace and never infer checkbox consent.
                     action_record = {'name': name, 'arguments': params}
                     if args.two_sites: action_record.update(site_id=active_site, url=page.url)
+                    if call.get('source') == 'applicant_answer':
+                        action_record['source'] = 'applicant_answer'
+                        messages.append({'role': 'assistant', 'content': '', 'tool_calls': [{'function': function}]})
                     log('tool_call', action_record)
                     if pending_update is not None:
                         result = 'Not executed: the user provided a new instruction.'
@@ -541,6 +600,7 @@ def run_application(args, applicant=None):
                         log('tool_result', {'name': name, 'result': result})
                         messages.append({'role': 'tool', 'tool_name': name, 'content': json.dumps(result)})
                         continue
+                    blocked = False
                     try:
                         if active_site in pending and name != 'preview_resume' and name not in EDIT_TOOLS:
                             raise ValueError('Review the edited draft with /approve or /reject first.')
@@ -549,18 +609,19 @@ def run_application(args, applicant=None):
                             params['selector'] = params['field']
                         if name == 'upload' and 'path' not in params and isinstance(params.get('file_path'), str):
                             params['path'] = params['file_path']
+                        upload = control.before(page, active_site, name, params, tailored_paths) if control else None
                         if name == 'inspect_page': result = snapshot(f'{turn:03d}-{index}-inspect')
                         elif name == 'fill': page.locator(params['selector']).fill(params['value']); result = 'Filled.'
-                        elif name == 'select': page.locator(params['selector']).select_option(params['value']); result = 'Selected.'
+                        elif name == 'select':
+                            page.locator(params['selector']).select_option(params['value'])
+                            result = f"Selected {params['value']}." if control else 'Selected.'
                         elif name == 'check': page.locator(params['selector']).set_checked(params['checked']); result = 'Updated checkbox.'
                         elif name == 'upload':
                             requested_path = params.get('path', params.get('file'))
                             if not isinstance(requested_path, str) or not requested_path:
                                 raise ValueError('Upload requires a path (or file) and selector.')
                             source_path = tailored_paths.get(requested_path, requested_path)
-                            if applicant and source_path not in (profile.get('resume_path'), *tailored_paths.values()):
-                                raise ValueError('Use the supplied resume path or a generated tailored file.')
-                            page.locator(params['selector']).set_input_files(str((ROOT / source_path).resolve()))
+                            page.locator(params['selector']).set_input_files(upload if control else str((ROOT / source_path).resolve()))
                             result = 'Uploaded.'
                         elif name in ('tailor_resume', 'tailor_resume_with_preferences') and args.two_sites:
                             preferences = None
@@ -569,7 +630,7 @@ def run_application(args, applicant=None):
                             source_path = params.get('path', params.get('resume_path', params.get('profile_path')))
                             if not isinstance(source_path, str) or not source_path:
                                 raise ValueError('Tailoring requires the original resume file path as path.')
-                            if applicant and source_path != profile.get('resume_path'):
+                            if applicant and source_path != control.memory.jobs[active_site].source.get('resume_path'):
                                 raise ValueError('Use the resume attached by the applicant.')
                             previous_preview = tailored_paths.get('@preview/' + active_site) if applicant else None
                             result = tailor_resume_for_page(page, source_path, run, preferences)
@@ -578,6 +639,7 @@ def run_application(args, applicant=None):
                                 drafts[active_site] = load_draft(result['tailored_path'])
                                 result['draft'] = describe(drafts[active_site])
                             history.pop(active_site, None)
+                            tailored_paths.pop('@preview/' + active_site, None)
                             tailored_paths[handle] = result['tailored_path']
                             result['artifact_path'] = result['tailored_path']
                             result['tailored_path'] = handle
@@ -620,6 +682,9 @@ def run_application(args, applicant=None):
                             result = click_element(page, params['selector'])
                             if args.two_sites and isinstance(result, dict) and result.get('submission') == 'recorded':
                                 confirmed_submissions.add(active_site)
+                                if control:
+                                    print(f"Submitted to {control.memory.jobs[active_site].label}. Reference {result['reference']}")
+                                    review_ready = True
                         elif name == 'switch_job' and args.multi_job:
                             job_id = params['job_id']
                             if job_id not in ('job-a', 'job-b'): raise ValueError('Unknown job; use job-a or job-b.')
@@ -632,6 +697,8 @@ def run_application(args, applicant=None):
                             else:
                                 site_id = params.get('site_id', params.get('site'))
                             if site_id not in site_urls: raise ValueError('Use one of the two configured simulated sites.')
+                            if control:
+                                control.require_site(site_id)
                             opened = site_id not in site_pages or site_pages[site_id].is_closed()
                             if opened:
                                 new_page = browser_context.new_page()
@@ -647,20 +714,40 @@ def run_application(args, applicant=None):
                             result = {'active_site': site_id, 'url': page.url, 'new_tab': opened}
                             log('site_opened' if opened else 'site_switched', result)
                             result['current_page'] = snapshot(f'{turn:03d}-{index}-site-open')
-                            result['candidate_profile'] = profile
+                            result['candidate_profile'] = control.memory.jobs[site_id].source if control else profile
                         elif name == 'ask_user':
                             print('\nAgent:', params['question'])
                             result = (applicant.read if applicant else input)('Your response: ')
                             log('user_response', {'question': params['question'], 'response': result})
+                            if control:
+                                followup = control.response(applicant, active_site, params['question'], result)
+                                if followup:
+                                    queue[index + 1:] = [followup]
+                                request_text = control.memory.request
                         else: result = 'Unknown tool.'
+                        if control:
+                            control.record(page, active_site, name, params, result, upload, tailored_paths)
                     except EOFError:
                         if applicant:
                             raise
                         result = 'Tool error: input closed'
+                    except blocked_errors as exc:
+                        blocked = True
+                        result = 'Blocked: ' + str(exc)
+                        log('action_not_executed', dict(site=active_site, action=name, reason=str(exc)))
+                        print(result)
                     except Exception as exc: result = 'Tool error: ' + str(exc)
                     log('tool_result', {'name': name, 'result': result})
                     messages.append({'role': 'tool', 'tool_name': name, 'content': json.dumps(result, ensure_ascii=False)})
-                    log('state', snapshot(f'{turn:03d}-{index}-after'))
+                    observed = snapshot(f'{turn:03d}-{index}-after')
+                    log('state', observed)
+                    if blocked:
+                        verified_report(observed)
+                        print(control.memory.jobs[active_site].summary())
+                        review_ready = True
+                        break
+                    if review_ready:
+                        break
                     if applicant and (name in EDIT_TOOLS or
                                       (name == 'preview_resume' and isinstance(result, dict))):
                         if isinstance(result, str):
@@ -671,6 +758,10 @@ def run_application(args, applicant=None):
                         update = input('Press Enter to continue, or enter an instruction: ').strip()
                         if update:
                             log('user_intervention', update)
+                            if control:
+                                applicant.attachment = False
+                                control.start(applicant, active_site, update)
+                                request_text = update
                             pending_update = update
                 if review_ready:
                     if not next_request():
@@ -691,6 +782,8 @@ def run_application(args, applicant=None):
         except (urllib.error.URLError, Exception) as exc:
             log('error', str(exc)); print('Run failed:', exc)
         finally:
+            if control:
+                log('final_application_memory', control.memory.context())
             try: log('final_state', snapshot('final'))
             except Exception as exc: log('snapshot_error', str(exc))
             if args.multi_job:

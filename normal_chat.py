@@ -4,6 +4,7 @@ from pathlib import Path
 import re
 from threading import Thread
 
+from resume_profile import extract_profile
 from resume_relevance import extract_text, MAX_UPLOAD
 from two_site_server import ThreadingHTTPServer, make_handler
 
@@ -13,6 +14,8 @@ class ApplicantChat:
         self.employers = employers
         self.sites = {}
         self.profile = {}
+        self.attachment = False
+        self.last_request = ''
 
     def read(self, prompt):
         while True:
@@ -29,9 +32,13 @@ class ApplicantChat:
                 except (OSError, ValueError) as exc:
                     print(f'Could not attach resume: {exc}')
                     continue
-                self.profile.update(resume_path=str(path.resolve()), resume_text=contents)
+                self.profile.update(resume_path=str(path.resolve()), resume_text=contents, facts=extract_profile(contents))
+                self.attachment = True
+                self.last_request = '/resume'
                 print(f'Attached {path.name}.')
                 return 'I attached my resume: ' + str(path.resolve()) + '\n' + contents
+            self.attachment = False
+            self.last_request = text
             for url in re.findall(r'https?://[^\s<>"\']+', text):
                 origin = url.rstrip('.,;!?)\u005d/').lower() + '/'
                 if origin in self.employers:
@@ -57,5 +64,5 @@ def applicant_session():
             url = f'http://127.0.0.1:{server.server_port}/'
             employers[url] = site
             print(f'{label}: {url}', flush=True)
-        print('Attach a TXT, PDF or DOCX with /resume <path>. Type /quit to finish.')
+        print('Attach a TXT, PDF or DOCX with /resume <path>. Type /jobs for job status or /quit to finish.')
         yield ApplicantChat(employers)

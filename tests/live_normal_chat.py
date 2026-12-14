@@ -27,6 +27,12 @@ def main():
 
     def applicant(prompt):
         nonlocal second_shared
+        if prompt.startswith('\nPermission |'):
+            if 'Attach tailored_resume.txt' in prompt:
+                return 'attach'
+            if 'Sample Analytics' in prompt and "Set salary to '110000'" in prompt:
+                return 'yes'
+            return ''
         if prompt.startswith('Your response:'):
             return 'Please use the resume I supplied and the details in my request. Leave other fields blank.'
         step = next(turns)

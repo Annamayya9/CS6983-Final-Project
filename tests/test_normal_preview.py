@@ -55,7 +55,7 @@ class PreviewTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp, applicant_session() as user:
             url = list(user.employers)[1]
-            with patch('builtins.input', side_effect=['/resume ' + str(source), url]):
+            with patch('builtins.input', side_effect=['/resume ' + str(source), 'Tailor and preview ' + url]):
                 user.read(''); user.read('')
             args = agent.argparse.Namespace(two_sites=True, multi_job=False, site_url=url,
                 second_site_url='', instruction='Tailor and preview', model='test',
