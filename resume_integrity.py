@@ -518,6 +518,8 @@ class IntegritySession:
         self.preferences = {}        # site or '*' -> Preferences
         self.versions = VersionRegistry(emit)
         self.last_blocked = {}       # site -> claims awaiting confirmation
+        self.pending_addition = {}
+        self.confirmed_addition = {}
         self.last_evidence = {}      # site -> evidence for the review table
         self.tailoring_reports = {}  # site -> comparison.json of the latest tailoring
         self.formats = {}            # site or '*' -> upload format the applicant asked for
@@ -539,10 +541,17 @@ class IntegritySession:
             text = text.replace(resume_text, '')
         text = '\n'.join(l for l in (text or '').splitlines() if not l.startswith('I attached my resume:')).strip()
         if not text or text.startswith('/'):
+            self.pending_addition.pop(site, None)
+            self.confirmed_addition.pop(site, None)
             return
         origin = {'time': datetime.now(timezone.utc).isoformat(), 'site': site}
         self.statements.append((text, origin))
         self.facts.add_statement(text, origin)
+        addition = self.pending_addition.pop(site, None)
+        self.confirmed_addition.pop(site, None)
+        if addition and re.fullmatch(r"(?:yes[, ]+)?(?:that is true|that's true|confirmed|correct|i confirm)[.!]?", text, re.I):
+            self.confirmed_addition[site] = addition
+            self.emit('claims_confirmed', {'site': site, 'achievement': addition, 'reply': text})
         blocked = self.last_blocked.pop(site, None)
         if blocked and CONFIRM.search(text):
             self.facts.add_confirmation(blocked, text, origin)
@@ -557,19 +566,24 @@ class IntegritySession:
         if changed:
             self.emit('preferences_recorded', {'site': site, 'set': changed, 'preferences': self.prefs(site).as_dict()})
 
-    STOP = {'that', 'this', 'with', 'from', 'have', 'into', 'their', 'there', 'about', 'which', 'also', 'were',
-            'will', 'your', 'them', 'they', 'then', 'than', 'what', 'when', 'please', 'bullet', 'resume', 'add',
-            'include', 'mention', 'second', 'first', 'third', 'last'}
-
-    def stated_by_applicant(self, text):
-        """The applicant message that describes this new achievement (most content words in common), or None."""
-        words = {w for w in re.findall(r'[a-z0-9%]+', text.lower()) if len(w) > 3 and w not in self.STOP}
-        if not words:
-            return None
-        for message, _ in reversed(self.statements):
-            said = set(re.findall(r'[a-z0-9%]+', message.lower()))
-            if len(words & said) / len(words) >= 0.6:
+    def achievement_source(self, site, params, request):
+        from resume_edits import applicant_achievement, single_line
+        text = single_line(params['achievement'])
+        if applicant_achievement(request) == text:
+            return request
+        if self.confirmed_addition.get(site) == (params['destination'], text):
+            return text
+        for message, origin in reversed(self.statements):
+            if origin['site'] != site:
+                continue
+            if applicant_achievement(message) == text:
                 return message
+            # A separately stated fact may be reused, but partial overlap cannot
+            # authorize extra claims, numbers or qualifications.
+            if re.match(r'^I\s+', message, re.I) and not HEDGE.search(message) and not message.endswith('?'):
+                statement = re.sub(r'^I\s+', '', message, flags=re.I)
+                if statement.rstrip('.').casefold() == text.rstrip('.').casefold():
+                    return message
         return None
 
     def upload_format(self, site):
@@ -639,16 +653,14 @@ class IntegritySession:
                     issues += found
                     evidence += more
             elif action == 'add_achievement':
-                dest = params.get('destination', '')
-                local = facts.bullet_block(int(dest[1:])) if dest[1:].isdigit() else ''
-                found, evidence = unsupported_changes('', params['achievement'], facts, local, request)
-                issues += [i for i in found if i['kind'] == 'unsupported']
-                said = self.stated_by_applicant(params['achievement'])
+                from resume_edits import single_line
+                text = single_line(params['achievement'])
+                said = self.achievement_source(site, params, request)
                 if said is None:
-                    issues.append({'kind': 'unsupported', 'claim': ['achievement', params['achievement'][:60]],
+                    issues.append({'kind': 'unsupported', 'claim': ['achievement', text],
                                    'message': 'an achievement you have not described to me'})
                 else:
-                    evidence.append({'claim': ['achievement', params['achievement'][:60]],
+                    evidence.append({'claim': ['achievement', text],
                                      'origin': {'source': 'applicant', 'text': said[:160]}})
             elif action == 'edit_passages':
                 found, evidence = unsupported_changes(before_text, after_text, facts, '\n'.join(facts.lines), request)
@@ -660,10 +672,18 @@ class IntegritySession:
                            if p not in preference_violations('\n'.join(facts.lines) or before_text, before_text, self.prefs(site))]
             if issues:
                 unsupported = {tuple(i['claim']) for i in issues if i['kind'] == 'unsupported'}
-                if unsupported:
+                if unsupported and action != 'add_achievement':
                     self.last_blocked[site] = unsupported
                 self.emit('integrity_block', {'site': site, 'action': action, 'params': params, 'issues': issues})
+                if action == 'add_achievement' and unsupported and len(issues) == 1:
+                    self.pending_addition[site] = (params['destination'], text)
+                    raise ValueError(f'The model proposed an achievement you have not described to me: "{text}" '
+                                     'If the entire sentence is accurate, say "Yes, that is true". '
+                                     'Otherwise, give me the exact sentence to add.')
                 raise ValueError(blocked_message(issues))
+            if action == 'add_achievement':
+                self.confirmed_addition.pop(site, None)
+                self.pending_addition.pop(site, None)
             self.last_evidence[site] = evidence
         return check
 

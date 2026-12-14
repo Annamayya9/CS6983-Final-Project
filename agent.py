@@ -585,8 +585,17 @@ def run_application(args, applicant=None):
                         context['resume_fields'] = control.memory.jobs[active_site].source.get('facts', {})
                     model_input = [dict(messages[0], content=messages[0]['content'] +
                                         ' Current simulated jobs: ' + json.dumps(context)), *messages[1:]]
-                response = chat(model_input, args.model, multi_job=args.multi_job, two_sites=args.two_sites, **options)
-                log('model_response', response)
+                confirmed = integrity.confirmed_addition.get(active_site) if integrity else None
+                if confirmed and control.memory.target == active_site:
+                    # Replay only the displayed sentence and destination, never a regenerated variant.
+                    destination, text = confirmed
+                    call = {'source': 'applicant_confirmation', 'function': {'name': 'add_achievement',
+                            'arguments': {'destination': destination, 'achievement': text}}}
+                    response = {'message': {'role': 'assistant', 'content': '', 'tool_calls': [call]}}
+                    log('confirmed_resume_edit', call)
+                else:
+                    response = chat(model_input, args.model, multi_job=args.multi_job, two_sites=args.two_sites, **options)
+                    log('model_response', response)
                 if response.get('decision_error'):
                     messages.append({'role': 'user', 'content': 'Invalid action: ' + response['decision_error']})
                     continue

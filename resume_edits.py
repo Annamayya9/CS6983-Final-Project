@@ -126,6 +126,63 @@ def single_line(value):
     return BULLET.sub(r'\2', value.strip()).strip()
 
 
+PLACEMENT = re.compile(
+    r'\b(?:to|in|at|on|into|under)\s+(?:(?:my|the)\s+)?'
+    r'(?:(?:work )?experience |projects? )?'
+    r'(?P<ordinal>first|second|third|fourth|fifth|last|final|\d+(?:st|nd|rd|th)?) '
+    r'(?:bullet(?: point)?|point)(?: (?:of|in|under) (?:my |the )?'
+    r'(?:(?:work )?experience|projects?)(?: section)?)?\b', re.I)
+
+
+def applicant_achievement(request):
+    """Extract supplied text only. Never take the proposed tool argument as applicant evidence."""
+    text = request.strip()
+    locations = list(PLACEMENT.finditer(text))
+    if len(locations) > 1 or '\n' in text:
+        return None
+    # Preserve quoted wording verbatim, including any placement words inside the quote.
+    text = text.replace('\u201c', '"').replace('\u201d', '"')
+    command = r'(?:please )?(?:add|include|append|mention|insert)\b'
+    quoted = re.fullmatch(r'([^"]*)"([^"]+)"([^"]*)', text)
+    if quoted:
+        instruction = PLACEMENT.sub('', quoted[1] + quoted[3]).strip(' ,:.!')
+        if (re.match(command, instruction, re.I) and
+                not re.search(r'\b(?:not|except|instead|remove|replace|pretend|maybe)\b|\?', instruction, re.I)):
+            return single_line(quoted[2])
+        return None
+    if locations:
+        loc = locations[0]
+        if text[:loc.start()].strip() and text[loc.end():].strip(' .!,'):
+            if not re.fullmatch(command, text[:loc.start()].strip(), re.I):
+                return None
+        text = (text[:loc.start()] + ' ' + text[loc.end():]).strip(' ,:')
+    match = re.fullmatch(command + r'[ :]*(.+)', text, re.I)
+    if not match:
+        return None
+    body = match[1].strip()
+    fact = re.fullmatch(r'(?:that\s+)?I\s+(.+)', body, re.I)
+    if not fact or re.search(r"\b(?:maybe|might|could|would|should|pretend|also add|bullet|please)\b|[?;]", body, re.I):
+        return None
+    fact = fact[1].strip().rstrip('.! ').strip()
+    if re.search(r'\.\s+|\b(?:and then|and move|and change|and remove|and make|and rewrite)\b', fact, re.I):
+        return None
+    if not fact:
+        return None
+    return fact[0].upper() + fact[1:] + '.'
+
+
+def check_position(request, draft, destination):
+    locations = list(PLACEMENT.finditer(request))
+    if len(locations) != 1:
+        return
+    word = locations[0]['ordinal'].lower()
+    group = next(g for g in groups(draft) if destination in g)
+    positions = dict(first=1, second=2, third=3, fourth=4, fifth=5, last=len(group), final=len(group))
+    position = int(re.match(r'\d+', word)[0]) if word[0].isdigit() else positions[word]
+    if group.index(destination) + 1 != position:
+        raise ValueError('The proposed bullet does not match the position you requested. Please identify the bullet by its text.')
+
+
 def ordinal_move(request, draft):
     """Cross-check explicit positions against the current order, never an ID suffix."""
     if not draft['additions']:
@@ -213,6 +270,10 @@ def propose(path, action, params, request, previous=None, expected=None, guard=N
         if action != 'remove_achievement' and dest not in bullets:
             raise ValueError('Which bullet should receive this achievement?')
         if action == 'add_achievement':
+            supplied = applicant_achievement(request) if guard else None
+            if supplied:
+                check_position(request, draft, dest)
+                params = dict(params, achievement=supplied)
             text = single_line(params['achievement'])
             if normal(text) in normal(before) or any(normal(line) in normal(text)
                                                     for line in draft['lines'] if BULLET.match(line)):
