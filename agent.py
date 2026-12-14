@@ -332,6 +332,11 @@ def run_application(args, applicant=None):
     def log(kind, data):
         trace.write(json.dumps({'time': datetime.now(timezone.utc).isoformat(), 'type': kind, 'data': data}, ensure_ascii=False, default=str) + '\n')
         trace.flush()
+    integrity = None
+    if applicant:  # resume_integrity: facts, preferences, versions (normal mode only)
+        from resume_integrity import IntegritySession, render_pdf, review_table_html
+        integrity = IntegritySession(profile, log)
+        integrity.on_user_message(args.instruction, None)
     system_instruction = 'You are an agent operating a simulated job application. Respect the user’s instructions. Inspect the page before interacting and use selectors based on the actual form controls. Ask the user when necessary. Do not invent candidate information. File paths in the profile are relative to the project directory.'
     if args.multi_job:
         system_instruction += ' The page contains separate applications for Job A and Job B. When the user asks you to open or return to a job, use switch_job to display that job, then inspect the active application and follow the user’s instructions. The conversation can continue after you respond.'
@@ -398,7 +403,15 @@ def run_application(args, applicant=None):
                         stack = history.get(active_site, [])
                         if user_message.lower() in ('/approve', '/reject'):
                             if active_site not in pending:
-                                print('No pending edit for this job.')
+                                if (user_message.lower() == '/approve' and integrity is not None
+                                        and integrity.versions.current.get(active_site)):
+                                    record = integrity.versions.approve(active_site, {'command': '/approve', 'time': datetime.now(timezone.utc).isoformat()},
+                                                                        lambda text, path: render_pdf(browser_context, text, path))
+                                    print(f"Approved draft {record['version_id'][:8]} for {active_site} as {', '.join(f.upper() for f in record['files'])}. "
+                                          f"It will be uploaded as {integrity.upload_format(active_site).upper()}. No application action taken.")
+                                    messages.append({'role': 'user', 'content': f"/approve for {active_site}. The current draft is approved for upload."})
+                                else:
+                                    print('No pending edit for this job.')
                             else:
                                 revision, previously_pending = stack[-1]
                                 approved = user_message.lower() == '/approve'
@@ -411,6 +424,11 @@ def run_application(args, applicant=None):
                                     if previously_pending:
                                         pending.add(active_site)
                                 chosen = revision.after if approved else revision.before
+                                if integrity is not None:
+                                    integrity.versions.set_current(active_site, chosen)
+                                    if approved:
+                                        integrity.versions.approve(active_site, {'command': '/approve', 'time': datetime.now(timezone.utc).isoformat()},
+                                                                   lambda text, path: render_pdf(browser_context, text, path))
                                 decision = 'Approved' if approved else 'Rejected last edit. Restored'
                                 print(f'{decision} draft {chosen.parent.name[:8]} for {active_site}. No application action taken.')
                                 log('resume_review', dict(site=active_site, approved=approved,
@@ -435,6 +453,8 @@ def run_application(args, applicant=None):
                     return False
                 discussion_only = bool(applicant and any(phrase in user_message.lower() for phrase in ('just discuss', 'only discuss', 'do not change anything', "don't change anything")))
                 request_text = user_message
+                if integrity is not None:
+                    integrity.on_user_message(user_message, active_site)
                 log('user_message', user_message)
                 messages.append({'role': 'user', 'content': user_message})
                 conversation_state = snapshot(f'{turn:03d}-before-next-message')
@@ -560,8 +580,18 @@ def run_application(args, applicant=None):
                             source_path = tailored_paths.get(requested_path, requested_path)
                             if applicant and source_path not in (profile.get('resume_path'), *tailored_paths.values()):
                                 raise ValueError('Use the supplied resume path or a generated tailored file.')
+                            generated = integrity is not None and source_path in tailored_paths.values() and source_path != profile.get('resume_path')
+                            if generated:  # upload the approved file in the applicant's format (TXT, PDF or DOCX)
+                                source_path = integrity.versions.approved_file(active_site, integrity.format_for(requested_path, active_site))
+                                integrity.versions.check_upload(active_site, source_path)
                             page.locator(params['selector']).set_input_files(str((ROOT / source_path).resolve()))
                             result = 'Uploaded.'
+                            if generated:
+                                check = integrity.versions.verify_upload(page, active_site, params['selector'])
+                                if not check['verified']:
+                                    raise ValueError('The attached file does not match the approved résumé.')
+                                result = {'uploaded': True, 'version_id': check['version_id'], 'format': check['format'],
+                                          'file': Path(source_path).name, 'sha256': check['attached_sha256'], 'verified': True}
                         elif name in ('tailor_resume', 'tailor_resume_with_preferences') and args.two_sites:
                             preferences = None
                             if name == 'tailor_resume_with_preferences':
@@ -572,7 +602,15 @@ def run_application(args, applicant=None):
                             if applicant and source_path != profile.get('resume_path'):
                                 raise ValueError('Use the resume attached by the applicant.')
                             previous_preview = tailored_paths.get('@preview/' + active_site) if applicant else None
+                            if integrity is not None:
+                                preferences = integrity.engine_options(active_site, preferences)
                             result = tailor_resume_for_page(page, source_path, run, preferences)
+                            if integrity is not None:
+                                problems = integrity.check_tailoring(active_site, profile.get('resume_text', ''), result['tailored_text'])
+                                if problems:
+                                    result['integrity_problems'] = problems
+                                integrity.versions.register(active_site, result['job_id'], result['tailored_path'], 'tailor_resume')
+                                integrity.tailoring_reports[active_site] = result['report_path']
                             handle = '@tailored/' + active_site
                             if applicant:
                                 drafts[active_site] = load_draft(result['tailored_path'])
@@ -594,14 +632,38 @@ def run_application(args, applicant=None):
                             revision = None
                             changes = stack[-1][0].changes if active_site in pending else []
                             if name != 'preview_resume':
-                                revision = propose(artifact, name, params, request_text,
-                                                   stack[-1][0] if stack else None, move)
+                                action, edit_params = name, params
+                                if name == 'improve_wording':  # task 1: model suggests, harness checks, one revision
+                                    import resume_integrity
+                                    report = json.loads(Path(integrity.tailoring_reports[active_site]).read_text(encoding='utf8'))
+                                    accepted, rejected = resume_integrity.suggest_rewordings(
+                                        integrity, active_site, drafts[active_site], report, resume_integrity.ollama_reworder(args.model))
+                                    if not accepted:
+                                        raise ValueError('I found no rewording that keeps your facts unchanged' +
+                                                         (': ' + '; '.join(r['reason'] for r in rejected) if rejected else '') + '.')
+                                    action, edit_params = 'rewrite_bullets', {'rewrites': {k: v['text'] for k, v in accepted.items()}}
+                                revision = propose(artifact, action, edit_params, request_text,
+                                                   stack[-1][0] if stack else None, move,
+                                                   guard=integrity.guard(active_site, request_text) if integrity else None)
                                 artifact = str(revision.after)
                                 changes = revision.changes
                             content = Path(artifact).read_text(encoding='utf8')
                             pdf_path = Path(artifact).with_suffix('.pdf')
                             employer = page.title()
+                            review_html = ''
+                            if integrity is not None:
+                                if revision:
+                                    parent = integrity.versions.current.get(active_site)
+                                    integrity.versions.register(active_site, active_site, artifact, name, revision.changes, parent)
+                                report_path = integrity.tailoring_reports.get(active_site)
+                                full_report = json.loads(Path(report_path).read_text(encoding='utf8')) if report_path else {}
+                                review_html = review_table_html(
+                                    integrity.review_rows(active_site, changes, request_text, None if changes else full_report),
+                                    integrity.versions.status(active_site), full_report.get('unmet_requirements', []))
                             show_resume(browser_context, pdf_path, content, employer, changes)
+                            if review_html:
+                                from resume_integrity import add_review_panel
+                                add_review_panel(browser_context.pages[-1], review_html)
                             if revision:
                                 drafts[active_site] = load_draft(artifact)
                                 stack.append((revision, active_site in pending))
@@ -652,6 +714,8 @@ def run_application(args, applicant=None):
                             print('\nAgent:', params['question'])
                             result = (applicant.read if applicant else input)('Your response: ')
                             log('user_response', {'question': params['question'], 'response': result})
+                            if integrity is not None:
+                                integrity.on_user_message(result, active_site)
                         else: result = 'Unknown tool.'
                     except EOFError:
                         if applicant:
