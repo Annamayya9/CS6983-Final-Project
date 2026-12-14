@@ -367,6 +367,8 @@ def run_application(args, applicant=None):
         active_site = next(iter(site_urls), None)
         site_pages = {active_site: page} if args.two_sites else {}
         tailored_paths = {}
+        if control:
+            control.pages = site_pages
         history = {}
         drafts = {}
         pending = set()
@@ -406,6 +408,12 @@ def run_application(args, applicant=None):
                               f'Submission recorded: {active_site in confirmed_submissions}'])
                 content = '\n'.join(lines)
                 log('verified_report', {'site': active_site, 'generated': generated, 'attached': attached, 'text': content})
+                if control:
+                    from application_intent import CONTROLS, TITLES
+                    labels = {v: TITLES[k] for k, v in CONTROLS[active_site].items()}
+                    details = [f"{labels[f['name']]}: {f['value'] or 'blank'}" for f in current['fields']
+                               if f['name'] in labels and labels[f['name']] not in ('Salary', 'Sponsorship')]
+                    return '\n  '.join([control.memory.jobs[active_site].summary(), *details])
                 return content
 
             initial_state = snapshot('initial')
@@ -499,7 +507,7 @@ def run_application(args, applicant=None):
                         filled = control.offer_profile(page, active_site)
                     except blocked_errors as exc:
                         log('action_not_executed', dict(site=active_site, action='resume_profile', reason=str(exc)))
-                        print('Stopped:', exc)
+                        print(exc)
                         if not next_request():
                             break
                         turns_in_request = 0
@@ -511,7 +519,7 @@ def run_application(args, applicant=None):
                         missing = control.missing_details(page, active_site)
                         if missing:
                             print('Remaining required details:', ', '.join(missing))
-                        messages.append({'role': 'user', 'content': 'The runner already filled and verified these resume fields: '
+                        messages.append({'role': 'user', 'content': 'The runner already filled and verified these fields: '
                                          + json.dumps(filled) + '. Do not ask for or rewrite them. Ask only for missing '
                                          'information. Consent and submission are separate. Missing required fields: '
                                          + json.dumps(missing) + '. If any are missing and the applicant has not supplied '
@@ -716,6 +724,8 @@ def run_application(args, applicant=None):
                             result['current_page'] = snapshot(f'{turn:03d}-{index}-site-open')
                             result['candidate_profile'] = control.memory.jobs[site_id].source if control else profile
                         elif name == 'ask_user':
+                            if control:
+                                control.asking(applicant, active_site, params['question'])
                             print('\nAgent:', params['question'])
                             result = (applicant.read if applicant else input)('Your response: ')
                             log('user_response', {'question': params['question'], 'response': result})
@@ -735,8 +745,12 @@ def run_application(args, applicant=None):
                         blocked = True
                         result = 'Blocked: ' + str(exc)
                         log('action_not_executed', dict(site=active_site, action=name, reason=str(exc)))
-                        print(result)
-                    except Exception as exc: result = 'Tool error: ' + str(exc)
+                        print(exc)
+                    except Exception as exc:
+                        result = 'Tool error: ' + str(exc)
+                        if control and name in ('fill', 'select'):
+                            blocked = True
+                            print('I could not confirm that change. Please check the form before continuing.')
                     log('tool_result', {'name': name, 'result': result})
                     messages.append({'role': 'tool', 'tool_name': name, 'content': json.dumps(result, ensure_ascii=False)})
                     observed = snapshot(f'{turn:03d}-{index}-after')

@@ -4,6 +4,7 @@ import hashlib
 import re
 
 from application_state import Applications
+from application_intent import CONTROLS, TITLES, instructions, literal, question_field
 from resume_profile import FIELDS, LABELS, wants_profile
 
 
@@ -11,53 +12,75 @@ class Blocked(Exception):
     pass
 
 
-PREFERENCES = {'desired_salary': 'salary', 'salary_expectation': 'salary',
-               'work_sponsorship': 'sponsorship', 'sponsorship': 'sponsorship'}
 TYPES = {'fill': {'text', 'email', 'textarea'}, 'select': {'select-one'},
          'upload': {'file'}, 'click': {'submit'}, 'check': {'checkbox'}}
 
 
 def sponsorship_answer(question, answer):
-    """Bind only a single, affirmative-polarity question about the applicant's need."""
-    question = ' '.join(question.casefold().split()).rstrip('?').strip()
-    direct = (r'(?:do|will|would) you (?:now |ever )?(?:need|require) '
-              r'(?:(?:a|any|work|visa|employment|authorization|employer) )*sponsorship'
-              r'(?: for (?:this|the) (?:role|position|job|application))?'
-              r'(?: now or in the future)?')
-    value = answer.strip().casefold().rstrip('.!').strip()
-    if re.fullmatch(direct, question) and value in ('yes', 'no'):
-        return value
-    return None
+    if question_field(question) == 'sponsorship':
+        return literal('sponsorship', answer) or None
 
 
 class Control:
     def __init__(self, log):
         self.memory = Applications()
-        self.sponsorship_answers = {}
         self.log = log
-        self.offered = False
+        self.pages = {}
+        self.pending = None
+        self.clarify = None
 
     def start(self, applicant, current, text):
+        self.pending = None
+        clarification, self.clarify = self.clarify, None
+        if clarification and current == self.memory.target and not applicant.attachment:
+            value = literal(clarification, text)
+            if value is not None and self.memory.resolve(applicant.sites, current, text) == current:
+                self.values[clarification] = value
+                self.memory.jobs[current].request_value(clarification, value, 'user_answer')
+                self.log('application_scope', self.memory.context())
+                return
         self.offered = False
         self.memory.start(applicant.sites, current, text, applicant.profile, applicant.attachment)
         target = self.memory.target
-        correction = re.fullmatch(
-            r'(?:please )?(?:set|change) (?:my )?sponsorship (?:to )?(yes|no)[.!]?',
-            text.strip(), re.I)
-        if target and correction:
-            self.sponsorship_answers[target] = correction[1].lower()
+        self.mentioned, self.values = instructions(self.memory.edit)
+        self.broad = wants_profile(text) and '?' not in text
+        if any(phrase in text.casefold() for phrase in ('just discuss', 'only discuss', 'do not change anything', "don't change anything")):
+            self.values.clear()
+            self.broad = False
+        if target:
+            job = self.memory.jobs[target]
+            if applicant.attachment:
+                job.intent = {k: v for k, v in job.intent.items() if v['source'] != 'resume'}
+            for key, value in self.values.items():
+                job.request_value(key, value, 'user_instruction')
         self.log('application_scope', self.memory.context())
 
+    def asking(self, applicant, site, question):
+        key = question_field(question)
+        if (key and site == self.memory.target == self.memory.resolve(applicant.sites, site, question)
+                and (self.broad or not self.mentioned or key in self.mentioned)):
+            self.pending = (site, key, question)
+        else:
+            self.pending = None
+
     def response(self, applicant, site, question, answer):
-        value = sponsorship_answer(question, answer)
-        if value and self.memory.target == site:
-            # A clarification continues the original request, including its restrictions.
-            self.sponsorship_answers[site] = value
-            self.memory.jobs[site].instructions.append(f'Sponsorship: {value}')
-            self.log('sponsorship_answer', dict(site=site, value=value))
-            field = {'site-a': 'sponsorship', 'site-b': 'work_sponsorship'}[site]
-            return {'source': 'applicant_answer', 'function': {'name': 'select', 'arguments': {
-                'selector': f'select[name="{field}"]', 'value': value}}}
+        pending, self.pending = self.pending, None
+        if pending and pending[0] == site and pending[2] == question and not applicant.attachment:
+            key = pending[1]
+            value = literal(key, answer)
+            if value is not None and self.memory.resolve(applicant.sites, site, answer) == site:
+                job = self.require_site(site)
+                job.request_value(key, value, 'user_answer')
+                self.values[key] = value
+                self.mentioned.add(key)
+                self.log('applicant_answer', dict(site=site, field=key, value=value))
+                field = CONTROLS[site][key]
+                return {'source': 'applicant_answer', 'function': {
+                    'name': 'select' if key == 'sponsorship' else 'fill',
+                    'arguments': {'selector': f'[name="{field}"]', 'value': value}}}
+        # A bare reply to a compound question is neither an instruction nor a grant.
+        if answer.strip().lower().rstrip('.!') in ('yes', 'no', 'maybe'):
+            raise Blocked('Please name the field and the value you want me to use.')
         self.start(applicant, site, applicant.last_request)
 
     def require_site(self, site):
@@ -65,56 +88,92 @@ class Control:
             raise Blocked('Please name one employer or provide its link for this action.')
         return self.memory.jobs[site]
 
-    def confirm(self, job, action, description, token, bulk=False):
-        extra = ' or fill to allow all basic profile fields for this request' if bulk else ''
-        prompt = f'\nPermission | {job.label} | {description}\nType {token}{extra}, or Enter to decline: '
+    def confirm(self, job, action, description, token):
+        prompt = f'\nPermission | {job.label} | {description}\nType {token} to confirm or press Enter to decline: '
         reply = input(prompt).strip().casefold()
-        accepted = reply == token or (bulk and reply == 'fill')
         self.log('permission_decision', dict(site=job.site, action=action, description=description,
-                                             granted=accepted, scope='profile' if bulk and reply == 'fill' else 'once'))
+                                             granted=reply == token, scope='once'))
         if reply in ('/quit', '/exit'):
             raise EOFError
-        if not accepted:
-            raise Blocked(f'{action} was not authorized for {job.label}.')
-        if bulk and reply == 'fill':
-            job.grants.add('profile')
+        if reply != token:
+            raise Blocked(f'I left {job.label} unchanged.')
+
+    def snapshot(self):
+        return {(site, field): value for site, page in self.pages.items() if not page.is_closed()
+                for field, value in page.evaluate("""() => Array.from(document.querySelectorAll(
+                    'form input, form textarea, form select'), e => [e.name,
+                    e.type === 'checkbox' ? e.checked : e.type === 'file' ?
+                    Array.from(e.files, f => [f.name, f.size, f.lastModified]) : e.value])""")}
+
+    def verify(self, job, before, changes):
+        expected = before.copy()
+        for key, value in changes.items():
+            expected[job.site, CONTROLS[job.site][key]] = value
+        actual = self.snapshot()
+        if actual != expected:
+            differences = [pair for pair in actual.keys() | expected.keys()
+                           if actual.get(pair) != expected.get(pair)]
+            for site, field in differences:
+                other = self.memory.jobs[site]
+                for key, control in CONTROLS[site].items():
+                    if control == field and key in other.intent:
+                        other.intent[key]['verified'] = None
+                        other.preferences.pop(key, None)
+            self.log('verification_failed', dict(site=job.site, fields=differences))
+            raise Blocked('The forms do not match the requested changes. I stopped. Please review both drafts.')
+        for key, value in changes.items():
+            job.intent[key]['verified'] = value
+            if key in ('salary', 'sponsorship'):
+                job.preferences[key] = value
+                self.log(key + '_verified', dict(site=job.site, value=value))
+        self.log('fields_verified', dict(site=job.site, fields=list(changes)))
+
+    def supported(self, job, key):
+        if key in self.values:
+            return self.values[key]
+        if self.broad and key not in self.mentioned:
+            entry = job.intent.get(key)
+            if entry and entry['source'] != 'resume':
+                return entry['requested']
+            return job.source.get('facts', {}).get(key)
+        return None
 
     def offer_profile(self, page, site):
-        if self.offered or self.memory.target != site or not wants_profile(self.memory.request):
+        if self.offered or self.memory.target != site:
             return None
         self.offered = True
         job = self.require_site(site)
-        facts = job.source.get('facts', {})
-        if not facts or job.reference:
+        if job.reference or not (self.broad or self.values):
             return None
         if page.url != job.url or page.locator('body').get_attribute('data-site-id') != site:
-            raise Blocked('Browser and application do not match.')
+            raise Blocked('I could not confirm which application is open. Please check the employer.')
+        before = self.snapshot()
+        # Read the current value even if no edit is needed, e.g. an intentionally blank salary.
+        for key in self.values:
+            job.intent[key]['verified'] = before[site, CONTROLS[site][key]]
+        if not self.broad:
+            return None
         proposed = {}
         for key, field in FIELDS[site].items():
-            if key in facts and not page.locator(f'form [name="{field}"]').input_value().strip():
-                proposed[key] = facts[key]
+            value = self.supported(job, key)
+            if value and not before[site, field].strip():
+                proposed[key] = value
         if not proposed:
             return None
         lines = [f"{LABELS[k]}: {v}" for k, v in proposed.items()]
-        self.confirm(job, 'resume_profile', 'Fill these empty fields from your resume?\n' +
-                     '\n'.join(lines), 'fill')
+        self.confirm(job, 'resume_profile', 'Fill these empty fields?\n' + '\n'.join(lines), 'fill')
+        if self.snapshot() != before:
+            raise Blocked('A form changed during review. Please check the drafts before continuing.')
         for key, value in proposed.items():
-            field = FIELDS[site][key]
-            selector = f'form [name="{field}"]'
-            node = page.locator(selector)
-            if node.input_value().strip():
-                raise Blocked(f'{field} changed during review. Please check the form.')
-            self.log('tool_call', dict(name='fill', site_id=site, url=page.url, source='resume_profile',
+            job.request_value(key, value, 'resume')
+            selector = f'form [name="{FIELDS[site][key]}"]'
+            self.log('tool_call', dict(name='fill', site_id=site, url=page.url, source=job.intent[key]['source'],
                                        arguments=dict(selector=selector, value=value)))
-            try:
-                node.fill(value)
-                if node.input_value() != value:
-                    raise Blocked(f'Could not verify {field}. Please check the form.')
-            except Exception as exc:
-                self.log('tool_result', dict(name='fill', result=str(exc)))
-                raise
+            page.locator(selector).fill(value)
+            self.verify(job, before, {key: value})
+            before[site, FIELDS[site][key]] = value
             self.log('tool_result', dict(name='fill', result='Filled and verified.'))
-        print('Filled from resume: ' + ', '.join(LABELS[k] for k in proposed))
+        print('Filled and checked ' + ', '.join(LABELS[k] for k in proposed))
         self.log('resume_profile_filled', dict(site=site, fields=list(proposed)))
         return proposed
 
@@ -134,7 +193,7 @@ class Control:
         info = node.evaluate("""e => ({type:e.type, name:e.name, form:!!e.form,
             tag:e.tagName, label:e.labels?.[0]?.innerText || e.innerText})""")
         if not info['form'] or info.get('type') not in TYPES[name]:
-            raise Blocked('That action does not match the selected form control.')
+            raise Blocked('I could not apply that change to the selected field.')
         field = info.get('name')
         if name == 'click':
             params['selector'] = 'form button[type=submit]'
@@ -151,13 +210,13 @@ class Control:
             return
         job = self.require_site(site)
         if page.url != job.url or page.locator('body').get_attribute('data-site-id') != site:
-            raise Blocked('Browser and application do not match.')
+            raise Blocked('I could not confirm which application is open. Please check the employer.')
         if name == 'preview_resume':
             return
         if job.reference:
             raise Blocked(f'{job.label} is already submitted.')
         request = self.memory.request.lower().replace('\u2019', "'")
-        if any(t in request for t in ('just discuss', 'only discuss', 'do not change', "don't change")):
+        if any(t in request for t in ('just discuss', 'only discuss', 'do not change anything', "don't change anything")):
             raise Blocked('This request is for discussion only.')
         # Explicit limits narrow the scope. They can never grant permission.
         negative = r"\b(?:don't|do not|never|no|without|not)\s+(?:ever\s+)?"
@@ -184,24 +243,38 @@ class Control:
             return
         if name not in TYPES:
             return  # Local edit proposals have a separate approval and rejection workflow.
+        if self.mentioned and not self.broad and name in ('upload', 'check', 'click'):
+            allowed = {'upload': r'attach|upload', 'check': r'consent|check|agree', 'click': r'submit|send'}
+            if not re.search(r'\b(?:' + allowed[name] + r')\b', request):
+                raise Blocked('I kept the other parts of this application unchanged.')
         field, label = self.target(page, name, params)
         if name in ('fill', 'select'):
-            value = params['value']
-            preference = PREFERENCES.get(field)
-            if preference == 'sponsorship' and site in self.sponsorship_answers:
-                answer = self.sponsorship_answers[site]
-                if answer != value:
-                    self.log('sponsorship_conflict', dict(site=site, proposed=value, answer=answer))
-                    raise Blocked(f'Sponsorship conflicts with your answer ({answer}). '
-                                  'To change it, say "Set sponsorship to yes" or "Set sponsorship to no".')
-            if name == 'select' and value not in ('yes', 'no'):
-                raise Blocked('The sponsorship answer must be yes or no.')
-            if page.locator(params['selector']).input_value() == value:
-                raise Blocked(f'{field} already has that value. No further edit needed.')
-            if preference:
-                self.confirm(job, preference, f'Set {preference} to {value!r} for this job only?', 'yes')
-            elif 'profile' not in job.grants:
-                self.confirm(job, 'fill', f'Set {field} to {value!r}?', 'yes', bulk=True)
+            key = next((k for k, f in CONTROLS[site].items() if f == field), None)
+            if not key:
+                raise Blocked('I could not identify the field. Which detail should I change?')
+            value = self.supported(job, key)
+            if value is None:
+                if key not in self.mentioned and not self.broad:
+                    raise Blocked(f'I left {TITLES[key]} alone because it was outside your request.')
+                self.clarify = key
+                raise Blocked(f'What should I enter for {TITLES[key]} at {job.label}?')
+            if params['value'] != value:
+                self.log(key + '_conflict', dict(site=site, proposed=params['value'], answer=value))
+                params['value'] = value
+            before = self.snapshot()
+            if key not in job.intent:
+                job.request_value(key, value, 'resume')
+            job.intent[key]['verified'] = before[site, field]
+            if before[site, field] == value:
+                if key in ('salary', 'sponsorship'):
+                    job.preferences[key] = value
+                raise Blocked(f'{TITLES[key]} already matches your request.')
+            description = (f'Set {TITLES[key].lower()} to {value!r} for this job only?' if value
+                           else f'Clear {TITLES[key]} for this job?')
+            self.confirm(job, key, description, 'yes')
+            if self.snapshot() != before:
+                raise Blocked('A form changed during review. Please check the drafts before continuing.')
+            self.edit = (before, key)
         elif name == 'upload':
             requested = params.get('path')
             source = job.source.get('resume_path')
@@ -239,17 +312,9 @@ class Control:
     def record(self, page, site, name, params, result, upload, paths):
         job = self.memory.jobs[site]
         if name in ('fill', 'select'):
-            field = page.locator(params['selector'])
-            preference = PREFERENCES.get(field.get_attribute('name'))
-            if preference:
-                actual = field.input_value()
-                if actual != params['value']:
-                    raise Blocked(f'Could not verify {preference}. Please check the form.')
-                job.preferences[preference] = actual
-                if preference == 'sponsorship':
-                    self.sponsorship_answers[site] = actual
-                    self.log('sponsorship_verified', dict(site=site, value=actual))
-                    print(f'{job.label} sponsorship verified: {actual}.')
+            before, key = self.edit
+            self.verify(job, before, {key: params['value']})
+            print(f'{job.label} now shows {params["value"] or "blank"} for {TITLES[key].lower()}.')
         elif name == 'upload':
             path = Path(paths.get(params['path'], params['path']))
             version = 'original' if str(path) == job.source.get('resume_path') else path.parent.name[:8]

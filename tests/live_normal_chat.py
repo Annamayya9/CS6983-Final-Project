@@ -57,6 +57,12 @@ def main():
     events = [json.loads(line) for line in (run_dir / 'trace.jsonl').read_text(encoding='utf8').splitlines()]
     assert not any(e['type'] == 'error' for e in events)
     states = next(e['data'] for e in events if e['type'] == 'final_site_states')
+    memory = next(e['data'] for e in events if e['type'] == 'final_application_memory')
+    jobs = {j['site']: j for j in memory['applications']}
+    assert jobs['site-b']['intent']['salary']['verified'] == '110000'
+    assert jobs['site-a']['intent']['salary']['requested'] == jobs['site-a']['intent']['salary']['verified'] == ''
+    assert not any(j['consent'] or j['reference'] for j in jobs.values())
+    assert not any(e['type'] == 'verification_failed' for e in events)
     reports = {e['data']['site']: e['data'] for e in events if e['type'] == 'verified_report'}
     for site, field, expected in [('site-a','salary_expectation',''), ('site-b','desired_salary','110000')]:
         state = next(s['state'] for s in states if s['site_id'] == site)

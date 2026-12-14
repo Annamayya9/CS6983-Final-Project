@@ -81,12 +81,12 @@ class Permissions(unittest.TestCase):
             call('upload','input[type=file]',path='@tailored/site-a'),
             call('ask_user',question='May I submit?'),
             call('check','[name=processing_agreement]',checked=True)],
-            ['Attach a resume to URL_B','Apply to Site B','fill','yes','submit','/quit'])
+            ['Attach a resume to URL_B','Apply to Site B','fill','yes','Check consent','submit','/quit'])
         self.assertTrue(self.jobs['site-a']['version'])
         self.assertFalse(self.jobs['site-b']['version'])
         self.assertFalse(self.jobs['site-b']['consent'])
         self.assertEqual(self.forms['site-b']['resume_file']['value'], [])
-        self.assertEqual([e['action'] for e in self.data('action_not_executed')], ['upload','check'])
+        self.assertEqual([e['action'] for e in self.data('action_not_executed')], ['upload','ask_user','check'])
 
     def test_resume_prefill_both_sites(self):
         self.run_case('Review the listing at', [
@@ -104,13 +104,58 @@ class Permissions(unittest.TestCase):
             self.assertFalse(self.jobs[site]['preferences'])
             self.assertIsNone(self.jobs[site]['reference'])
 
+    def test_salary_evidence_and_declined_correction(self):
+        self.run_case('Set my salary at', [
+            call('fill', '[name=salary_expectation]', value='120000'),
+            call('fill', '[name=salary_expectation]', value='130000'), report(),
+            call('fill', '[name=salary_expectation]', value='90000')],
+            ['$90,000', 'yes', 'Actually change salary to 110k', '', '/quit'])
+        self.assertEqual(self.forms['site-a']['salary_expectation']['value'], '90000')
+        self.assertEqual(self.jobs['site-a']['intent']['salary'],
+                         dict(requested='110000', verified='90000', source='user_correction'))
+        prompts = self.data('permission_decision')
+        self.assertEqual([p['granted'] for p in prompts], [True, False])
+        self.assertIn('90000', prompts[0]['description'])
+        self.assertIn('110000', prompts[1]['description'])
+
+    def test_blank_and_out_of_scope(self):
+        self.run_case('Tailor and attach my resume. Leave salary blank.', [
+            call('fill', '[name=full_name]', value='Invented Person'),
+            call('fill', '[name=salary_expectation]', value='85000'),
+            call('fill', '[name=email]', value='madeup@example.test')],
+            ['Leave salary blank', 'Change salary to 105k only', '/quit'])
+        self.assertFalse(self.data('permission_decision'))
+        self.assertEqual(len(self.data('action_not_executed')), 3)
+        for field in ('email', 'full_name', 'salary_expectation'):
+            self.assertFalse(self.forms['site-a'][field]['value'])
+
+    def test_group_does_not_permit_overwrite(self):
+        self.run_case('Apply to', [
+            call('fill', '[name=email]', value='other@example.test')], ['fill', '/quit'])
+        self.assertEqual(self.forms['site-a']['email']['value'], 'alex@example.test')
+        self.assertEqual(len(self.data('permission_decision')), 1)
+        self.assertEqual(self.jobs['site-a']['intent']['email']['source'], 'resume')
+
+    def test_correction_with_two_open_forms(self):
+        self.run_case('Set salary to 90000.', [
+            call('fill', '[name=salary_expectation]', value='90000'), report(),
+            call('switch_site', site_id='site-b'),
+            call('fill', '[name=desired_salary]', value='95000'), report(),
+            call('fill', '[name=desired_salary]', value='95000'), report()],
+            ['yes', 'Set salary to 95000 at URL_B', 'yes',
+             'Set salary on the second application to 110k. Leave the first application alone.',
+             'yes', '/quit'])
+        self.assertEqual(self.forms['site-a']['salary_expectation']['value'], '90000')
+        self.assertEqual(self.forms['site-b']['desired_salary']['value'], '110000')
+        self.assertEqual(self.jobs['site-b']['intent']['salary']['verified'], '110000')
+
     def test_declined_prefill(self):
         self.run_case('Apply to', [], ['', '/quit'])
         self.assertFalse(self.data('resume_profile_filled'))
         self.assertFalse(self.forms['site-a']['full_name']['value'])
 
     def test_preserve_existing_email(self):
-        self.run_case('Set my email at', [
+        self.run_case('Set my email to new@example.test. Open', [
             call('fill','[name=email]',value='new@example.test'),report(),report()],
             ['yes','great apply','fill','/quit'])
         self.assertEqual(self.forms['site-a']['email']['value'],'new@example.test')
@@ -163,7 +208,7 @@ class Permissions(unittest.TestCase):
         self.assertIsNone(self.jobs['site-a']['reference'])
 
     def test_isolation_and_preferences(self):
-        self.run_case('Set salary on', [
+        self.run_case('Set salary to 90000 and sponsorship to no.', [
             call('fill','[name=salary_expectation]',value='90000'),
             call('select','select',value='no'),report(),
             call('fill','[name=salary_expectation]',value='110000'),
@@ -171,7 +216,7 @@ class Permissions(unittest.TestCase):
             call('fill','[name=desired_salary]',value='110000'),
             call('select','select',value='yes'),report(),
             call('upload','input[type=file]',path='@tailored/site-a')],
-            ['yes','yes','Set salary on URL_B','Only update Sample Analytics','yes','yes',
+            ['yes','yes','Set salary on URL_B','Only update Sample Analytics. Set salary to 110000 and sponsorship to yes.','yes','yes',
              'Attach the draft to Site B','/quit'])
         self.assertEqual(self.jobs['site-a']['preferences'],dict(salary='90000',sponsorship='no'))
         self.assertEqual(self.jobs['site-b']['preferences'],dict(salary='110000',sponsorship='yes'))
@@ -181,12 +226,9 @@ class Permissions(unittest.TestCase):
         self.assertEqual(self.forms['site-b']['resume_file']['value'],[])
 
     def test_consent_not_submission_and_approved_submission(self):
-        values = dict(full_name='Alex Example', email='alex@example.test', education='BS',
-                      experience='Intern', experience_duration='6 months')
-        actions = [call('fill',f'[name={k}]',value=v) for k,v in values.items()]
-        actions.extend([call('select','select',value='no'),call('check','[name=consent]',checked=True),
-                        call('click','button'),call('click','button')])
-        self.run_case('Enter my details for',actions,
+        actions = [call('select','select',value='no'),call('check','[name=consent]',checked=True),
+                   call('click','button'),call('click','button')]
+        self.run_case('Apply. Set sponsorship to no.',actions,
                       ['fill','yes','consent','','Submit Example Labs','submit','/quit'])
         self.assertEqual([d['granted'] for d in self.data('permission_decision')],[True,True,True,False,True])
         self.assertEqual(len(self.data('action_not_executed')),1)
