@@ -66,12 +66,7 @@ def chat(messages, model, multi_job=False, two_sites=False, normal=False, discus
                          (t[0] not in EDIT_TOOLS and not focused)]
             if allowed == {'add_achievement'} and not applicant_achievement(request_text):
                 tool_list.append(('ask_user', 'Ask for the missing résumé fact or bullet.', {'question': 'string'}))
-            # A requested preview follows generation before any application actions.
-            if (messages[-1].get('tool_name') in ('tailor_resume', 'tailor_resume_with_preferences')
-                    and re.search(r'\b(?:preview|show|review)\b', request_text, re.I)):
-                focused = True
-                tool_list = [t for t in tool_list if t[0] == 'preview_resume']
-            elif approved_upload:
+            if approved_upload:
                 focused = True
                 tool_list = [t for t in tool_list if t[0] == 'upload']
     body = {'model': model, 'messages': messages, 'tools': [schema(*t) for t in tool_list], 'stream': False}
@@ -357,8 +352,8 @@ def run_application(args, applicant=None):
     control = None
     blocked_errors = ()
     if applicant:
-        from application_control import Blocked, Control
-        from application_flow import next_step
+        from application_control import Blocked, Control, direct_resume_update
+        from application_flow import needs_submission_steps, next_step, step
         blocked_errors = (Blocked,)
         from resume_edits import EDIT_TOOLS, describe, load_draft, ordinal_move, propose
         site_urls = applicant.sites
@@ -388,7 +383,7 @@ def run_application(args, applicant=None):
     if args.multi_job:
         system_instruction += ' The page contains separate applications for Job A and Job B. When the user asks you to open or return to a job, use switch_job to display that job, then inspect the active application and follow the user’s instructions. The conversation can continue after you respond.'
     elif applicant:
-        system_instruction += (' When the applicant asks to see or review a tailored resume, first use tailor_resume and then preview_resume. Use add_achievement for new facts, move_achievement for corrections to their placement, remove_achievement to delete an addition, rewrite_bullet for rephrasing, and undo_edit to revert. Never rewrite a bullet to move a fact. Use the displayed position within the requested section, not the number in an ID. Ask via reply when unclear. Never edit application fields for a resume edit. Each edit opens the draft and pauses for review. Do not submit unless asked. Work only on jobs whose local URL the applicant supplied. Use open_site with that URL to change tabs before acting. '
+        system_instruction += (' Use tailor_resume to update a resume for a job posting. The runner automatically opens every new draft for review. Use preview_resume only to reopen an existing draft. Use add_achievement for new facts, move_achievement for corrections to their placement, remove_achievement to delete an addition, rewrite_bullet for rephrasing, and undo_edit to revert. Never rewrite a bullet to move a fact. Use the displayed position within the requested section, not the number in an ID. Ask via reply when unclear. Never edit application fields for a resume edit. Each edit opens the draft and pauses for review. Do not submit unless asked. Work only on jobs whose local URL the applicant supplied. Use open_site with that URL to change tabs before acting. '
                                'Use the attached resume_path for tailoring on the active page; upload the returned tailored_path when asked. '
                                'Applicants can attach a file with /resume <path>. Ask for missing details. Never assume an example identity.')
     elif args.two_sites:
@@ -622,7 +617,17 @@ def run_application(args, applicant=None):
                 turn += 1
                 turns_in_request += 1
                 planned = None
-                if control and active_site not in pending and not discussion_only:
+                target = control.memory.target if control else None
+                update_path = None
+                if target and not discussion_only and target not in pending and direct_resume_update(control.memory.request):
+                    update_path = control.memory.jobs[target].source.get('resume_path')
+                if target and target != active_site and (control.workflow == 'submit' or update_path) and not discussion_only:
+                    planned = step('switch_site', site_id=target)
+                elif update_path:
+                    # The employer and original file are both known. A previous
+                    # application must not steer a new résumé request into form edits.
+                    planned = step('tailor_resume', path=update_path)
+                elif control and active_site not in pending and not discussion_only:
                     try:
                         filled = control.offer_profile(page, active_site)
                         if not filled:
@@ -766,8 +771,8 @@ def run_application(args, applicant=None):
                     # the original tool call in the trace and never infer checkbox consent.
                     action_record = {'name': name, 'arguments': params}
                     if args.two_sites: action_record.update(site_id=active_site, url=page.url)
-                    if call.get('source') == 'applicant_answer':
-                        action_record['source'] = 'applicant_answer'
+                    if call.get('source') in ('applicant_answer', 'automatic_preview'):
+                        action_record['source'] = call['source']
                         messages.append({'role': 'assistant', 'content': '', 'tool_calls': [{'function': function}]})
                     log('tool_call', action_record)
                     if pending_update is not None:
@@ -789,6 +794,20 @@ def run_application(args, applicant=None):
                         if name == 'upload' and 'path' not in params and isinstance(params.get('file_path'), str):
                             params['path'] = params['file_path']
                         upload = control.before(page, active_site, name, params, tailored_paths) if control else None
+                        if (control and name == 'click' and not planned
+                                and needs_submission_steps(control, page, active_site)):
+                            # A validated model proposal must take the same route as
+                            # a direct submit request. Discard any queued shortcuts.
+                            control.workflow = 'submit'
+                            if queue[index + 1:]:
+                                log('actions_cancelled', [c['function']['name'] for c in queue[index + 1:]])
+                                del queue[index + 1:]
+                            log('submission_routed', dict(site=active_site))
+                            result = 'Checking the attachment and consent before final review.'
+                            log('tool_result', dict(name=name, result=result))
+                            messages.append({'role': 'tool', 'tool_name': name, 'content': result})
+                            turns_in_request -= 1
+                            break
                         if control and upload == 'verified':
                             result = 'Already verified. No change needed.'
                             log('tool_result', dict(name=name, result=result))
@@ -835,7 +854,6 @@ def run_application(args, applicant=None):
                                 raise ValueError('Tailoring requires the original resume file path as path.')
                             if applicant and source_path != control.memory.jobs[active_site].source.get('resume_path'):
                                 raise ValueError('Use the resume attached by the applicant.')
-                            previous_preview = tailored_paths.get('@preview/' + active_site) if applicant else None
                             if integrity is not None:
                                 preferences = integrity.engine_options(active_site, preferences)
                             result = tailor_resume_for_page(page, source_path, run, preferences)
@@ -854,10 +872,15 @@ def run_application(args, applicant=None):
                             tailored_paths[handle] = result['tailored_path']
                             result['artifact_path'] = result['tailored_path']
                             result['tailored_path'] = handle
-                            if previous_preview:
-                                messages.append({'role': 'user', 'content': 'The resume has been revised. Call preview_resume to show the latest version to the applicant.'})
                             result['before'] = {k: result['before'][k] for k in ('score', 'coverage_percent', 'prominence_percent')}
                             result['after'] = {k: result['after'][k] for k in ('score', 'coverage_percent', 'prominence_percent')}
+                            if applicant:
+                                # The preview is part of generation. Discard any further model actions
+                                # until the applicant has seen this version and given a new instruction.
+                                if queue[index + 1:]:
+                                    log('actions_cancelled', [c['function']['name'] for c in queue[index + 1:]])
+                                queue[index + 1:] = [{'source': 'automatic_preview',
+                                                     'function': {'name': 'preview_resume', 'arguments': {}}}]
                         elif applicant and (name == 'preview_resume' or name in EDIT_TOOLS):
                             handle = '@tailored/' + active_site
                             artifact = tailored_paths.get(handle)
@@ -997,6 +1020,9 @@ def run_application(args, applicant=None):
                         print(exc)
                     except Exception as exc:
                         result = 'Tool error: ' + str(exc)
+                        if control and name == 'preview_resume':
+                            review_ready = True
+                            print('I could not open the draft. Please request the preview again.', exc)
                         if planned:
                             blocked = True
                             print('I could not verify this application step. Please check the draft.')

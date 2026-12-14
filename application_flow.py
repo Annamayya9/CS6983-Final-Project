@@ -12,7 +12,12 @@ def workflow(text):
     text = re.sub(r'^(?:great[!, ]+)?(?:please )?', '', text)
     if re.fullmatch(r'apply(?: now)?(?: (?:to|for|at) (?:link|this job|this role|site [ab]|example labs|sample analytics))?', text):
         return 'apply'
-    if re.fullmatch(r'submit(?: (?:the |my |this )?application)?(?: now)?', text):
+    # An explicit submission instruction can follow a return to another job.
+    # Employer resolution is separate and must yield one known site.
+    if re.fullmatch(r"(?:(?:now )?(?:let['’]s )?(?:go back|return|switch) to (?:the )?"
+                    r'(?:example labs|sample analytics|site [ab]|(?:first|second|1st|2nd) (?:job|application)|link)'
+                    r'(?: job posting| job| application)?(?:,| and) (?:please )?)?'
+                    r'submit(?: it| (?:the |my |this )?application)?(?: now)?', text):
         return 'submit'
     if re.fullmatch(r'(?:attach|upload) (?:the |my |a )?(?:resume|résumé|cv)', text):
         return 'attach'
@@ -21,6 +26,14 @@ def workflow(text):
 
 def step(name, **arguments):
     return {'source': 'workflow', 'function': {'name': name, 'arguments': arguments}}
+
+
+def needs_submission_steps(control, page, site):
+    """Check prerequisites after validating the requested job and submit button."""
+    job = control.require_site(site)
+    _, file_key, consent = FORMS[site]
+    return (not job.attached or not page.locator(f'form [name="{file_key}"]').input_value()
+            or not page.locator(f'form [name="{consent}"]').is_checked())
 
 
 def next_step(control, page, site):
@@ -85,7 +98,7 @@ def next_step(control, page, site):
                 break
     _, file_key, consent_key = FORMS[site]
     approved = control.integrity(site).versions.approved_version(site)
-    if mode == 'attach' or (not job.attached and (approved or mode == 'apply')):
+    if mode == 'attach' or not job.attached or not fields[site, file_key]:
         if approved:
             path = '@tailored/' + site
         elif job.version:
@@ -94,8 +107,7 @@ def next_step(control, page, site):
             path = job.source.get('resume_path')
         if path:
             return step('upload', selector=f'[name="{file_key}"]', path=path)
-        if mode == 'attach':
-            raise Blocked('Please provide your résumé with /resume <path>.')
+        raise Blocked('A résumé is required. Please provide one with /resume <path>.')
     if not fields[site, consent_key]:
         return step('check', selector=f'[name="{consent_key}"]', checked=True)
     return step('click', selector='form button[type=submit]')

@@ -88,7 +88,7 @@ class Permissions(unittest.TestCase):
     def test_guided_application_uses_approved_history_and_fresh_review(self):
         self.run_case('Review listing at', [
             report(), call('switch_site', site_id='site-b'),
-            call('tailor_resume', path=str(ROOT / 'profiles/sample_resume.pdf')), call('preview_resume'),
+            call('tailor_resume', path=str(ROOT / 'profiles/sample_resume.pdf')),
             call('add_achievement', destination='B9', achievement='Presented weekly.'),
             lambda options: call('move_achievement', **options['move'])],
             ['Tailor and preview my resume for URL_B',
@@ -118,10 +118,10 @@ class Permissions(unittest.TestCase):
     def test_submit_requests_missing_consent_and_final_approval(self):
         self.run_case('Fill the application at', [
             call('ask_user', question='Do you need sponsorship for this role? Select Yes or No.'), report()],
-            ['fill','Yes','yes','submit the application','','consent','','/quit'])
+            ['fill','Yes','yes','submit the application','','attach','consent','','/quit'])
         self.assertEqual(self.jobs['site-a']['preferences'], {'sponsorship': 'yes'})
         self.assertEqual([d['action'] for d in self.data('permission_decision')],
-                         ['resume_profile','sponsorship','consent','submit'])
+                         ['resume_profile','sponsorship','upload','consent','submit'])
         self.assertFalse(self.jobs['site-a']['reference'])
 
     def test_consent_alone_cannot_chain_into_submission(self):
@@ -132,6 +132,45 @@ class Permissions(unittest.TestCase):
         self.assertFalse(self.data('final_review'))
         self.assertEqual(self.data('actions_cancelled'), [['click']])
 
+    def test_declining_attachment_stops_submission_even_with_consent(self):
+        self.run_case('I give consent for', [call('check','[name=consent]',checked=True)],
+                      ['consent', 'please submit it', 'fill', 'yes', 'yes', '', '', '/quit'])
+        self.assertTrue(self.jobs['site-a']['consent'])
+        self.assertEqual(self.data('permission_decision')[-1]['action'], 'upload')
+        self.assertFalse(self.data('permission_decision')[-1]['granted'])
+        self.assertFalse(self.data('final_review') or self.data('submission_verified'))
+
+    def test_return_to_job_prompts_for_approved_attachment_consent_then_review(self):
+        tailor = call('tailor_resume', path=str(ROOT / 'profiles/sample_resume.pdf'))
+        self.run_case('Tailor my resume for', [
+            tailor, call('fill', '[name=salary_expectation]', value='100000'), report(),
+            call('switch_site', site_id='site-b'), tailor,
+            call('add_achievement', destination='B9', achievement='Worked on ETL.')],
+            ['/approve', 'Please apply', 'fill', 'yes', 'yes', '$100000', '',
+             'set salary to 100000', 'yes', 'Tailor my resume for URL_B',
+             'Add that I worked on ETL to the 3rd bullet',
+             "great! now let's go back to the example labs job posting, please submit it",
+             'attach', 'consent', 'submit', '/quit'])
+        self.assertFalse(self.data('error'))
+        self.assertEqual([(p['site'], p['action']) for p in self.data('permission_decision')[-3:]],
+                         [('site-a', 'upload'), ('site-a', 'consent'), ('site-a', 'submit')])
+        review, = self.data('final_review')
+        self.assertEqual(review['fields']['salary_expectation'], '100000')
+        self.assertEqual(review['version'], self.jobs['site-a']['version'])
+        self.assertEqual([s['site'] for s in self.data('submission_verified')], ['site-a'])
+        self.assertFalse(self.jobs['site-b']['consent'] or self.jobs['site-b']['attached'])
+
+    def test_model_submit_without_consent_cannot_skip_or_queue_permissions(self):
+        submit = call('click', 'button')
+        submit['message']['tool_calls'] += call('click', 'button')['message']['tool_calls']
+        self.run_case('Fill the application at', [
+            call('ask_user', question='Do you need sponsorship?'), report(), submit],
+            ['fill', 'no', 'yes', 'Go ahead and submit Example Labs', '', 'attach', '', '/quit'])
+        self.assertEqual(self.data('actions_cancelled'), [['click']])
+        self.assertEqual(self.data('permission_decision')[-1]['action'], 'consent')
+        self.assertFalse(self.data('permission_decision')[-1]['granted'])
+        self.assertFalse(self.data('final_review') or self.data('submission_verified'))
+
     def test_guided_application_refusal_and_pause(self):
         self.run_case('Apply to', [], ['fill','maybe','/pause','/continue','No','yes','','attach','','/quit'])
         self.assertFalse(self.jobs['site-a']['consent'])
@@ -141,7 +180,7 @@ class Permissions(unittest.TestCase):
 
     def test_generic_attachment_uses_approved_draft_with_permission(self):
         self.run_case('Tailor and preview my resume for', [
-            call('tailor_resume', path=str(ROOT / 'profiles/sample_resume.pdf')), call('preview_resume')],
+            call('tailor_resume', path=str(ROOT / 'profiles/sample_resume.pdf'))],
             ['/approve','please attach my resume','','please attach my resume','attach','/quit'])
         self.assertEqual([d['granted'] for d in self.data('permission_decision')], [False,True])
         self.assertEqual(self.jobs['site-a']['attached']['version'], self.jobs['site-a']['version'])
@@ -149,7 +188,7 @@ class Permissions(unittest.TestCase):
 
     def test_resume_answers_keep_the_bullet_and_never_authorize_form_changes(self):
         self.run_case('Tailor and preview my resume for', [
-            call('tailor_resume', path=str(ROOT / 'profiles/sample_resume.pdf')), call('preview_resume'),
+            call('tailor_resume', path=str(ROOT / 'profiles/sample_resume.pdf')),
             call('ask_user', question='Update the third experience bullet?'),
             call('ask_user', question='What should I add?')],
             ["please update the 3rd bullet in my experience saying that I've presented work to non-technical people every week",
@@ -213,7 +252,7 @@ class Permissions(unittest.TestCase):
 
     def test_redirect_to_another_job_preserves_pending_review(self):
         self.run_case('Tailor and preview my resume for', [
-            call('tailor_resume', path=str(ROOT / 'profiles/sample_resume.pdf')), call('preview_resume'),
+            call('tailor_resume', path=str(ROOT / 'profiles/sample_resume.pdf')),
             call('add_achievement', destination='B7', achievement='Presented weekly.'),
             call('switch_site', site_id='site-b'), call('fill', '[name=desired_salary]', value='95000'),
             report(), call('switch_site', site_id='site-a'), report()],
@@ -227,8 +266,8 @@ class Permissions(unittest.TestCase):
     def test_pause_at_review_cannot_submit(self):
         self.run_case('Apply. Set sponsorship to no.', [
             call('select','select',value='no'), call('check','[name=consent]',checked=True),
-            call('click','button'), call('click','button')],
-            ['fill','yes','consent','/pause','/continue','','/quit'])
+            call('click','button')],
+            ['fill','yes','consent','','attach','/pause','/continue','','/quit'])
         self.assertEqual(len(self.data('final_review')), 2)
         self.assertFalse(self.jobs['site-a']['reference'])
         self.assertTrue(self.jobs['site-a']['consent'])
@@ -242,7 +281,7 @@ class Permissions(unittest.TestCase):
 
     def test_cross_site_file_and_generic_approval_rejected(self):
         self.run_case('Tailor my resume for', [
-            call('tailor_resume', path=str(ROOT / 'profiles/sample_resume.pdf')), report(),
+            call('tailor_resume', path=str(ROOT / 'profiles/sample_resume.pdf')),
             call('switch_site',site_id='site-b'),
             call('upload','input[type=file]',path='@tailored/site-a'),
             call('ask_user',question='May I submit?'),
@@ -255,19 +294,43 @@ class Permissions(unittest.TestCase):
         self.assertEqual([e['action'] for e in self.data('action_not_executed')], ['upload','ask_user','check'])
 
     def test_unseen_draft_cannot_be_approved(self):
-        self.run_case('Tailor my resume for', [
-            call('tailor_resume', path=str(ROOT / 'profiles/sample_resume.pdf')), report(),
-            call('upload', 'input[type=file]', path='@tailored/site-a')],
-            ['/approve', 'Attach the approved resume', '/quit'])
+        with patch.object(agent, 'show_resume', side_effect=RuntimeError('preview failed')):
+            self.run_case('Tailor my resume for', [
+                call('tailor_resume', path=str(ROOT / 'profiles/sample_resume.pdf')),
+                call('upload', 'input[type=file]', path='@tailored/site-a')],
+                ['/approve', 'Attach the approved resume', '/quit'])
         self.assertFalse(self.data('resume_approved'))
         self.assertFalse(self.data('permission_decision'))
         self.assertFalse(self.forms['site-a']['resume']['value'])
+
+    def test_new_employer_gets_automatic_preview_without_attachment(self):
+        generate = call('tailor_resume_with_preferences', path=str(ROOT / 'profiles/sample_resume.pdf'),
+                        education_first=True, preserve_wording=True)
+        generate['message']['tool_calls'] += call('upload', 'input[type=file]', path='@tailored/site-b')['message']['tool_calls']
+        self.run_case('Tailor my resume for', [
+            call('tailor_resume', path=str(ROOT / 'profiles/sample_resume.pdf')),
+            call('switch_site', site_id='site-b'), generate],
+            ['/approve', 'Tailor my resume for URL_B with education first', '/quit'])
+        self.assertEqual(len(self.data('resume_approved')), 1)
+        previews = [c['site_id'] for c in self.data('tool_call') if c.get('source') == 'automatic_preview']
+        self.assertEqual(previews, ['site-a', 'site-b'])
+        self.assertEqual(self.data('actions_cancelled'), [['upload']])
+        self.assertFalse(self.data('permission_decision'))
+        self.assertFalse(self.forms['site-b']['resume_file']['value'])
+        self.assertFalse(self.jobs['site-b']['consent'])
+
+    def test_resume_update_requires_clear_job_instruction(self):
+        from application_control import direct_resume_update
+        self.assertTrue(direct_resume_update('Update my résumé for this job'))
+        for text in ['Should I update my resume for this job?', 'Update my resume',
+                     "Don't update my resume for this job", 'Update my third bullet']:
+            self.assertFalse(direct_resume_update(text))
 
     def test_resume_approval_and_attachment_are_separate(self):
         upload = call('upload', 'input[type=file]', path='@tailored/site-a')
         self.run_case('Tailor and preview my resume for', [
             call('tailor_resume', path=str(ROOT / 'profiles/sample_resume.pdf')),
-            call('preview_resume'), upload, upload],
+            upload, upload],
             ['Attach the tailored resume', '/approve', 'Attach the approved resume', '', '/quit'])
         self.assertEqual(len(self.data('resume_approved')), 1)
         self.assertEqual([e['action'] for e in self.data('action_not_executed')], ['upload', 'upload'])
@@ -416,9 +479,8 @@ class Permissions(unittest.TestCase):
     def test_inline_correction_requires_second_review(self):
         self.run_case('Apply. Set sponsorship to no. Set salary to 90000.', [
             call('select','select',value='no'), call('fill','[name=salary_expectation]',value='90000'),
-            call('check','[name=consent]',checked=True), call('click','button'),
-            call('fill','[name=salary_expectation]',value='90000'), report(), call('click','button')],
-            ['fill','yes','yes','consent','Change salary to 110k','yes','Submit Example Labs','submit','/quit'])
+            call('check','[name=consent]',checked=True), call('click','button')],
+            ['fill','yes','yes','consent','attach','Change salary to 110k','yes','submit','/quit'])
         reviews = self.data('final_review')
         self.assertEqual([r['fields']['salary_expectation'] for r in reviews], ['90000', '110000'])
         self.assertEqual(len(self.data('submission_verified')), 1)
@@ -428,8 +490,8 @@ class Permissions(unittest.TestCase):
         actions = [call('select','select',value='no'),call('check','[name=consent]',checked=True),
                    call('click','button'),call('click','button')]
         self.run_case('Apply. Set sponsorship to no.',actions,
-                      ['fill','yes','consent','','Submit Example Labs','submit','/quit'])
-        self.assertEqual([d['granted'] for d in self.data('permission_decision')],[True,True,True,False,True])
+                      ['fill','yes','consent','','attach','','Submit Example Labs','submit','/quit'])
+        self.assertEqual([d['granted'] for d in self.data('permission_decision')],[True,True,True,True,False,True])
         self.assertEqual(len(self.data('action_not_executed')),1)
         self.assertTrue(self.forms['site-a']['consent']['checked'])
         self.assertTrue(self.jobs['site-a']['reference'])

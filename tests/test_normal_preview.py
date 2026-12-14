@@ -21,7 +21,7 @@ class PreviewTests(unittest.TestCase):
         addition = 'Reduced latency with efficient REST API design.'
         new = old + ' ' + addition
         sql = '- Used SQL for data analysis and prepared reports in Excel.'
-        actions = [('tailor_resume', dict(path=str(source))), ('preview_resume', {}),
+        actions = [('tailor_resume', dict(path=str(source))),
                    ('add_achievement', dict(destination='B8', achievement=addition)),
                    ('move_achievement', dict(destination='B7')),
                    ('edit_passages', dict(changes=[dict(old_text='Inventory Tool', new_text='Inventory Search'),

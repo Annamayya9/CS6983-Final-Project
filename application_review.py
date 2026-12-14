@@ -23,8 +23,8 @@ class Review:
     url: str
     title: str
     fields: tuple
-    digest: str | None
-    version: str | None
+    digest: str
+    version: str
     consent_text: str
 
     @classmethod
@@ -40,7 +40,7 @@ class Review:
                 job: document.body.dataset.jobId, title: document.title, entries,
                 consent: box.checked, wording: box.labels[0].innerText.trim(),
                 valid: form.matches(':valid'), digest: null};
-            if (file) {
+            if (file && file.size > 0) {
                 const hash = await crypto.subtle.digest('SHA-256', await file.arrayBuffer());
                 state.digest = Array.from(new Uint8Array(hash), b => b.toString(16).padStart(2,'0')).join('');
             }
@@ -49,7 +49,7 @@ class Review:
         if (state['url'], state['site'], state['job']) != (job.url, job.site, job_id):
             raise Blocked('I could not verify this employer and job. Nothing was sent.')
         if not job.consent or not state['consent']:
-            raise Blocked('Give consent separately before submitting this application.')
+            raise Blocked('I could not verify consent. Nothing was sent. Please request submission again.')
         controls = CONTROLS[job.site]
         fields = dict(state['entries'])
         if (set(fields) != {*controls.values(), file_key, consent_key}
@@ -61,11 +61,12 @@ class Review:
             if key in job.intent and job.intent[key]['requested'] != fields[name]:
                 raise Blocked(f'{TITLES[key]} differs from your last request. Please confirm the value to use.')
         attached = job.attached
-        if (state['digest'] != (attached or {}).get('sha256')
-                or fields[file_key] != (attached or {}).get('name', '')):
+        if not attached or not state['digest'] or not fields[file_key]:
+            raise Blocked('A verified résumé attachment is required. Nothing was sent.')
+        if state['digest'] != attached['sha256'] or fields[file_key] != attached['name']:
             raise Blocked('The resume on the form differs from the permitted attachment. Please attach it again.')
-        version = (attached or {}).get('version')
-        if attached and version != 'original':
+        version = attached['version']
+        if version != 'original':
             approved = versions.approved_version(job.site)
             if (not approved or approved['version_id'] != version
                     or not any(f['sha256'] == state['digest'] for f in approved['files'].values())):
@@ -80,11 +81,8 @@ class Review:
             value = fields[field] or '(blank)'
             lines.append(f'{TITLES[key]}: ' + value.replace('\n', '\n    '))
         filename = fields[FORMS[self.site][1]]
-        if self.version:
-            label = 'original' if self.version == 'original' else 'approved draft ' + self.version[:8]
-            lines.append(f'Resume: {filename} ({label}, SHA256 {self.digest[:10]})')
-        else:
-            lines.append('Resume: none attached')
+        label = 'original' if self.version == 'original' else 'approved draft ' + self.version[:8]
+        lines.append(f'Resume: {filename} ({label}, SHA256 {self.digest[:10]})')
         lines.append('Consent given: ' + self.consent_text)
         return '\n'.join(lines)
 
@@ -96,7 +94,9 @@ class Review:
             if not isinstance(body, dict):
                 return False
             encoded = body.pop('resume_content_base64', None)
-            digest = None if encoded is None else hashlib.sha256(base64.b64decode(encoded, validate=True)).hexdigest()
+            if not encoded:
+                return False
+            digest = hashlib.sha256(base64.b64decode(encoded, validate=True)).hexdigest()
             return (body.get(FORMS[self.site][2]) is True and body == dict(self.fields)
                     and digest == self.digest)
         except (ValueError, TypeError):

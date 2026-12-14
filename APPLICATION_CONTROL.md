@@ -7,7 +7,7 @@ C:\CS6983-clean\.venv\Scripts\python.exe -X utf8 agent.py --normal
 ```
 
 1. Send `/resume "profiles/sample_resume.pdf"` on its own line.
-2. Ask “Tailor my résumé for <first URL> and show the preview.” Paste the actual URL printed at startup.
+2. Ask “Update my résumé for <first URL>.” Paste the actual URL printed at startup. Each new draft opens automatically for review.
 3. Review the draft and type `/approve`. Ask “Fill out the Example Labs application and attach its tailored résumé. Leave it unsubmitted.”
 4. Introduce Sample Analytics with its printed URL and review and approve its draft separately. Set a different salary for that job.
 5. Type `/jobs` at the main chat prompt to see the recorded values and attachments. Use `/quit` to close the session.
@@ -24,7 +24,7 @@ Qwen proposes actions. The runner checks the actual employer page and element be
 
 | Prompt | Reply | Effect |
 |---|---|---|
-| Create a tailored résumé | `tailor` | Generate a draft when the request was unclear. A direct tailoring request normally suffices. |
+| Create a tailored résumé | `tailor` | Confirm an unclear request. Explicit instructions such as “Update my résumé for this job” authorize draft generation only. |
 | Fill empty fields from the resume | `fill` | Use exactly the displayed values for this employer. Check that the name matches your legal name and that the duration is relevant. |
 | Edit a basic profile field | `yes` | Allow only the displayed change. |
 | Salary or sponsorship | `yes` | Allow that value on this application. |
@@ -44,9 +44,9 @@ At the chat prompt, `/approve` approves the current draft for this employer. Use
 
 ## Final application review
 
-“Submit the application” requests any missing consent before final review. Review the employer, role, all browser values, attachment and consent wording. Enter cancels. To make a correction, type it directly at the review prompt, for example `Set salary to 110000`. The guided flow asks you to confirm the change and presents a fresh review. Only `submit` authorizes sending.
+“Submit the application” and “Go back to Example Labs and submit it” check the selected employer’s draft. If an approved résumé is available and no file is attached, the runner offers to attach it. It asks for any missing consent before final review. Declining either prompt stops the request. Review the employer, role, all browser values, attachment and consent wording. Enter cancels. To make a correction, type it directly at the review prompt, for example `Set salary to 110000`. The guided flow asks you to confirm the change and presents a fresh review. Only `submit` authorizes sending.
 
-Each review is valid for one attempt. The runner reads the form again after confirmation and compares the outgoing request with what you reviewed. A changed field, withdrawn consent or different attachment stops submission. If the attached draft is outdated, preview, approve and attach the current draft. An original resume can be attached separately. Both simulated employers allow submission without a resume, which the review explicitly shows.
+Each review is valid for one attempt. Both employers require a verified résumé in normal mode. With no tailored draft, the runner offers the original file for confirmation. If no file is available, load one with `/resume <path>`. The runner checks the file name and contents again after confirmation and compares the outgoing request with what you reviewed. A changed field, withdrawn consent, missing file or different attachment stops submission. If the attached draft is outdated, preview, approve and attach the current draft.
 
 A successful submission returns a reference for the reviewed employer and job. If the request was sent but the reference could not be verified, check the simulator before retrying to avoid a duplicate.
 
@@ -60,7 +60,7 @@ These controls apply to `--normal`. The frozen study runners are unchanged. The 
 
 ## Résumé edits
 
-The preview summarizes changes. Expand **View detailed changes** for source lines, unsupported qualifications and skipped suggestions. Review notes stay out of the PDF.
+The runner generates the PDF, opens its review page and waits for input after tailoring. Ask to preview the current draft to reopen it. Expand **View detailed changes** for source lines, unsupported qualifications and skipped suggestions. Review notes stay out of the PDF.
 
 Try “Please update the 3rd bullet in my experience saying that I've presented work to non-technical people every week.” The agent checks the displayed bullet position and section against the current employer's draft. When the applicant's statement can be isolated, the editor uses that wording and preserves unrelated text. Otherwise the integrity check requires evidence or asks for confirmation of the specific proposed sentence. A résumé clarification cannot approve, attach or submit a draft.
 

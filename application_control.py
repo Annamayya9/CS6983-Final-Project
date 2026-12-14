@@ -21,6 +21,15 @@ def sponsorship_answer(question, answer):
         return literal('sponsorship', answer) or None
 
 
+def direct_resume_update(request):
+    """Only an explicit instruction to adapt a résumé to a posting skips confirmation."""
+    text = re.sub(r'https?://[^\s]+', 'LINK', request.casefold()).strip(' .!')
+    return bool(re.fullmatch(
+        r'(?:now[, ]+)?(?:please )?(?:update|adapt|customize) (?:my |the )?(?:résumé|resume|cv) '
+        r'(?:for|to|to match) (?:LINK|(?:this |the )?(?:job(?: posting| description)?|role|position|posting)'
+        r'(?:[\s:–—-]+LINK)?)', text))
+
+
 class Control:
     def __init__(self, log, interrupt=None):
         self.memory = Applications()
@@ -368,8 +377,8 @@ class Control:
                 raise Blocked('Attach a resume with /resume <path> before tailoring.')
             if re.search(negative + 'tailor', request):
                 raise Blocked('This request excludes tailoring.')
-            if not re.search(r'\btailor\b', request) or '?' in request or re.search(
-                    r"\b(?:why|explain|discuss|would|should|not|never|don't)\b.*\btailor\b", request):
+            if not direct_resume_update(request) and (not re.search(r'\btailor\b', request) or '?' in request or re.search(
+                    r"\b(?:why|explain|discuss|would|should|not|never|don't)\b.*\btailor\b", request)):
                 self.confirm(job, 'tailor', 'Create a new tailored resume from ' + job.view()['source'] + '?', 'tailor')
             return
         if name not in TYPES:
@@ -441,6 +450,8 @@ class Control:
                 if Path(approved['path']) != Path(tailored).resolve():
                     raise Blocked('The approved resume is different from the current draft.')
             path = Path(actual)
+            if not path.is_file() or not path.stat().st_size:
+                raise Blocked('The résumé is missing or empty. Please provide a valid file before submitting.')
             version = approved['version_id'][:8] if approved else 'original'
             data = path.read_bytes()
             digest = hashlib.sha256(data).hexdigest()
@@ -459,7 +470,7 @@ class Control:
             if page.locator(params['selector']).is_checked() == params['checked']:
                 raise Blocked('The consent checkbox is already in that state.')
             if params['checked']:
-                self.confirm(job, 'consent', label, 'consent')
+                self.confirm(job, 'consent', f'Do you agree to this statement?\n{label.strip()}', 'consent')
             else:
                 self.confirm(job, 'withdraw consent', 'Clear the consent checkbox?', 'clear')
         elif name == 'click':

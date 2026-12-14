@@ -375,7 +375,7 @@ class AgentRun(unittest.TestCase):
     def test_confirmed_achievement_replays_without_regeneration(self):
         source = (ROOT / 'profiles/sample_resume.pdf').resolve()
         sentence = 'Presented project progress weekly to the team.'
-        actions = [('tailor_resume', {'path': str(source)}), ('preview_resume', {}),
+        actions = [('tailor_resume', {'path': str(source)}),
                    ('add_achievement', {'destination': 'B9', 'achievement': '- ' + sentence})]
         replies = [{'message': {'role': 'assistant', 'tool_calls': [
             {'function': {'name': name, 'arguments': params}}]}} for name, params in actions]
@@ -391,7 +391,7 @@ class AgentRun(unittest.TestCase):
                   patch('builtins.input', side_effect=inputs)):
                 agent.run_application(args, user)
             events = [json.loads(line) for line in next(Path(tmp).rglob('trace.jsonl')).read_text(encoding='utf8').splitlines()]
-            self.assertEqual(chat.call_count, 3)
+            self.assertEqual(chat.call_count, 2)
             self.assertFalse([e for e in events if e['type'] in ('error', 'resume_approved', 'permission_decision')])
             edits = [e['data'] for e in events if e['type'] == 'resume_edited']
             self.assertEqual(len(edits), 1)
@@ -412,7 +412,7 @@ class AgentRun(unittest.TestCase):
 
     def run_agent(self, source, expected_format):
         source = Path(source).resolve()  # the agent compares against the resolved attached path
-        actions = [('tailor_resume', {'path': str(source)}), ('preview_resume', {}),
+        actions = [('tailor_resume', {'path': str(source)}),
                    ('rewrite_bullet', {'bullet_id': 'B7', 'text': 'Developed Python REST API endpoints that improved efficiency by 20%.'}),
                    ('upload', {'selector': '[name="resume_file"]', 'path': '@tailored/site-b'})]
         replies = [{'message': {'role': 'assistant', 'tool_calls': [{'function': {'name': n, 'arguments': a}}]}} for n, a in actions]
@@ -533,7 +533,7 @@ class WordingAgentRun(unittest.TestCase):
     def test_improve_wording_through_the_agent(self):
         import resume_integrity
         source = (ROOT / 'profiles/sample_resume.pdf').resolve()
-        actions = [('tailor_resume', {'path': str(source)}), ('preview_resume', {}), ('improve_wording', {})]
+        actions = [('tailor_resume', {'path': str(source)}), ('improve_wording', {})]
         replies = [{'message': {'role': 'assistant', 'tool_calls': [{'function': {'name': n, 'arguments': a}}]}} for n, a in actions]
         def fake_model(model):
             return lambda rules, data: {'Used SQL for data analysis and prepared reports in Excel.':

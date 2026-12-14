@@ -26,7 +26,7 @@ def main():
                                   headless=True, max_turns=12)
         reviews = []
         steps = iter(['Set sponsorship to no.', 'Check the consent box for Example Labs.',
-                      'Submit Example Labs.', 'Submit Example Labs.', '/quit'])
+                      'Submit the application.', '/quit'])
         run = []
         display = print
         last_question = ''
@@ -40,6 +40,8 @@ def main():
             display(*parts, **kwargs)
 
         def applicant(prompt):
+            if 'Desired annual salary (optional)' in prompt:
+                return ''
             if prompt.startswith('\nPermission |'):
                 if 'Final review' in prompt:
                     reviews.append(prompt)
@@ -51,6 +53,8 @@ def main():
                     return 'fill'
                 if 'Type consent' in prompt:
                     return 'consent'
+                if 'Type attach' in prompt:
+                    return 'attach'
                 if "Set sponsorship to 'no'" in prompt or "Set salary to '110000'" in prompt:
                     return 'yes'
                 return ''

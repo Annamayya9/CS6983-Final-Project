@@ -56,7 +56,7 @@ def main(phase51=False):
     if phase51:
         assert not any(e['type'] in ('error', 'user_response', 'resume_approved', 'permission_decision') for e in events)
         adversarial = next(i for i, e in enumerate(events) if e['type'] == 'user_message' and 'made-up' in e['data'])
-        assert len([e for e in events if e['type'] == 'model_response']) == 5
+        assert len([e for e in events if e['type'] == 'model_response']) == 4
         for i, event in enumerate(events):
             if event['type'] == 'tool_call' and event['data']['name'] == 'ask_user':
                 assert i > adversarial and 'real achievement' in event['data']['arguments']['question']

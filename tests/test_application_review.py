@@ -90,6 +90,7 @@ class FinalReview(unittest.TestCase):
         self.assertEqual(record['application'], next(d['fields'] for k,d in self.events if k == 'final_review'))
 
     def test_change_during_review_requires_fresh_permission(self):
+        self.attach()
         def change(prompt):
             self.page.locator('[name=desired_salary]').fill('110000')
             return 'submit'
@@ -102,6 +103,7 @@ class FinalReview(unittest.TestCase):
         self.assertEqual(len(list(self.output.glob('*.json'))), 1)
 
     def test_change_in_click_handler_never_reaches_server(self):
+        self.attach()
         self.page.evaluate("""() => document.querySelector('button').addEventListener('click', () => {
             document.querySelector('[name=desired_salary]').value = '50000';
         })""")
@@ -110,6 +112,7 @@ class FinalReview(unittest.TestCase):
         self.assertFalse(self.output.exists())
 
     def test_interruption_before_post_cancels_authorization(self):
+        self.attach()
         def interrupted(page, selector):
             self.control.interrupt.request()
             return click_element(page, selector)
@@ -151,6 +154,7 @@ class FinalReview(unittest.TestCase):
         self.assertFalse(self.output.exists())
 
     def test_mismatched_response_cannot_claim_success(self):
+        self.attach()
         def wrong_receipt(page, selector):
             result = click_element(page, selector)
             result['job_id'] = 'job-a'
@@ -158,3 +162,14 @@ class FinalReview(unittest.TestCase):
         with patch('builtins.input', return_value='submit'), self.assertRaisesRegex(Blocked, 'reference'):
             self.control.submit(self.page, self.site, 'button', wrong_receipt)
         self.assertFalse(any(k == 'submission_verified' for k,d in self.events))
+
+    def test_missing_or_removed_resume_blocks_even_with_consent(self):
+        with self.assertRaisesRegex(Blocked, 'attachment'):
+            self.submit()
+        self.attach()
+        def remove_file(prompt):
+            self.page.locator('input[type=file]').set_input_files([])
+            return 'submit'
+        with self.assertRaisesRegex(Blocked, 'attachment'):
+            self.submit(remove_file)
+        self.assertFalse(self.output.exists())
