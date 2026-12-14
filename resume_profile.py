@@ -65,6 +65,7 @@ def wants_profile(request):
     text = request.casefold().replace('’', "'")
     # A restriction on sending a draft still allows a separate form-filling request.
     text = re.sub(r"\b(?:do not|don't|never|without|not)\s+(?:submit(?:ting)?|send(?:ing)?|upload(?:ing)?)\b", "", text)
+    text = re.sub(r"\b(?:leave|keep) (?:it|(?:the |this |my )?(?:application|draft|form)) unsubmitted\b", "", text)
     if re.search(r"\b(?:never|not|don't|without|only|except|discuss|explain|why|before|skip|leave)\b", text):
         return False
     return bool(re.search(r'\b(?:apply|fill(?: out| in)? (?:the |this |my |that )?(?:application|form|profile))\b', text))

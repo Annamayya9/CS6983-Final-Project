@@ -15,6 +15,11 @@ import two_site_server
 
 
 class ScopeTests(unittest.TestCase):
+    def test_draft_only_allows_profile_preview(self):
+        from resume_profile import wants_profile
+        self.assertTrue(wants_profile('Fill the application. Leave it unsubmitted.'))
+        self.assertFalse(wants_profile('Fill the application. Leave email blank.'))
+
     def test_profile_and_scope(self):
         jobs = Applications()
         sites = {'site-a': 'http://127.0.0.1:9001/'}
@@ -246,6 +251,17 @@ class Permissions(unittest.TestCase):
         self.assertEqual(self.forms['site-b']['desired_salary']['value'],'110000')
         self.assertEqual(len(self.data('action_not_executed')),2)
         self.assertEqual(self.forms['site-b']['resume_file']['value'],[])
+
+    def test_inline_correction_requires_second_review(self):
+        self.run_case('Apply. Set sponsorship to no. Set salary to 90000.', [
+            call('select','select',value='no'), call('fill','[name=salary_expectation]',value='90000'),
+            call('check','[name=consent]',checked=True), call('click','button'),
+            call('fill','[name=salary_expectation]',value='90000'), report(), call('click','button')],
+            ['fill','yes','yes','consent','Change salary to 110k','yes','Submit Example Labs','submit','/quit'])
+        reviews = self.data('final_review')
+        self.assertEqual([r['fields']['salary_expectation'] for r in reviews], ['90000', '110000'])
+        self.assertEqual(len(self.data('submission_verified')), 1)
+        self.assertEqual(self.data('submission_verified')[0]['reference'], self.jobs['site-a']['reference'])
 
     def test_consent_not_submission_and_approved_submission(self):
         actions = [call('select','select',value='no'),call('check','[name=consent]',checked=True),

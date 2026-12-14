@@ -17,9 +17,10 @@ class ApplicantChat:
         self.attachment = False
         self.last_request = ''
 
-    def read(self, prompt):
+    def read(self, prompt, reply=None):
         while True:
-            text = input(prompt).strip()
+            text = (reply if reply is not None else input(prompt)).strip()
+            reply = None
             if text.lower() in ('/quit', '/exit'):
                 raise EOFError
             if not text:

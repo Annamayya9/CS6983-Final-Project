@@ -5,11 +5,8 @@ import re
 
 from application_state import Applications
 from application_intent import CONTROLS, TITLES, instructions, literal, question_field
+from application_review import Blocked, Review
 from resume_profile import FIELDS, LABELS, wants_profile
-
-
-class Blocked(Exception):
-    pass
 
 
 TYPES = {'fill': {'text', 'email', 'textarea'}, 'select': {'select-one'},
@@ -27,6 +24,7 @@ class Control:
         self.log = log
         self.pages = {}
         self.sessions = {}
+        self.review_change = None
         self.pending = None
         self.clarify = None
 
@@ -312,7 +310,9 @@ class Control:
             digest = hashlib.sha256(data).hexdigest()
             if approved and digest != approved['files'][approved['format']]['sha256']:
                 raise Blocked('The approved file changed. Please review the draft again.')
-            if job.attached and job.attached['sha256'] == digest and page.locator(params['selector']).evaluate('e => e.files.length'):
+            if (job.attached and job.attached['sha256'] == digest
+                    and job.attached['version'] == (approved['version_id'] if approved else 'original')
+                    and page.locator(params['selector']).evaluate('e => e.files.length')):
                 raise Blocked('That resume is already attached.')
             description = f'{path.name} ({version}, SHA256 {digest[:10]})'
             self.confirm(job, 'upload', f'Attach {description}?', 'attach')
@@ -330,9 +330,37 @@ class Control:
             missing = self.missing_details(page, site)
             if missing:
                 raise Blocked('Please provide the remaining required details: ' + ', '.join(missing) + '.')
-            if not job.consent or not page.locator('form input[type=checkbox]').is_checked():
-                raise Blocked('Explicit consent is required before submission.')
-            self.confirm(job, 'submit', 'Submit this simulated application now?', 'submit')
+
+    def submit(self, page, site, selector, click):
+        job = self.require_site(site)
+        if job.reference:
+            raise Blocked(f'{job.label} is already submitted.')
+        versions = self.integrity(site).versions
+        reviewed = Review.capture(page, job, versions)
+        description = reviewed.describe()
+        self.log('final_review', dict(site=site, job_id=reviewed.job_id, fields=dict(reviewed.fields),
+                                      version=reviewed.version, sha256=reviewed.digest))
+        reply = input(f'\nPermission | {job.label} | {description}\n'
+                      'Type submit to send this simulated application, describe a correction, '
+                      'or press Enter to cancel: ').strip()
+        granted = reply.casefold() == 'submit'
+        self.log('permission_decision', dict(site=site, action='submit', description=description,
+                                             granted=granted, scope='once'))
+        if reply.casefold() in ('/quit', '/exit'):
+            raise EOFError
+        if not granted:
+            if reply.casefold() not in ('', 'yes', 'no', 'cancel', 'stop', 'ok'):
+                self.review_change = reply
+            raise Blocked(f'Nothing was sent to {job.label}.')
+        try:
+            if self.require_site(site) is not job or Review.capture(page, job, versions) != reviewed:
+                raise Blocked('The form changed during review. Please review it again before submitting.')
+            result = reviewed.send(page, click, selector)
+        except Blocked as exc:
+            self.log('submission_unverified', dict(site=site, reason=str(exc)))
+            raise
+        self.log('submission_verified', dict(site=site, job_id=reviewed.job_id, reference=result['reference']))
+        return result
 
     def record(self, page, site, name, params, result, upload, paths):
         job = self.memory.jobs[site]
@@ -341,8 +369,8 @@ class Control:
             self.verify(job, before, {key: params['value']})
             print(f'{job.label} now shows {params["value"] or "blank"} for {TITLES[key].lower()}.')
         elif name == 'upload':
-            version = result['version_id'][:8] if isinstance(result, dict) else 'original'
-            job.attached = dict(label=f"{upload['name']} ({version})", version=version,
+            version = result['version_id'] if isinstance(result, dict) else 'original'
+            job.attached = dict(label=f"{upload['name']} ({version[:8]})", name=upload['name'], version=version,
                                 sha256=hashlib.sha256(upload['buffer']).hexdigest())
         elif name == 'check':
             job.consent = page.locator(params['selector']).is_checked()

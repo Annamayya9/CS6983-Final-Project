@@ -28,13 +28,21 @@ Qwen proposes actions. The runner checks the actual employer page and element be
 
 At the chat prompt, `/approve` approves the current draft for this employer. Use `/reject` to undo a pending edit. A new draft needs its own approval. When you request attachment, check the file name and version before typing `attach`. The runner verifies the attached file against the approved copy. Consent and submission each require a separate decision.
 
+## Final application review
+
+After granting consent, request submission for one employer. Review the employer, role, all browser values, attachment and consent wording. Enter cancels. To make a correction, type it directly at the review prompt, for example `Set salary to 110000`. Confirm the change and request submission again to see the updated review. Only `submit` authorizes sending.
+
+Each review is valid for one attempt. The runner reads the form again after confirmation and compares the outgoing request with what you reviewed. A changed field, withdrawn consent or different attachment stops submission. If the attached draft is outdated, preview, approve and attach the current draft. An original resume can be attached separately. Both simulated employers allow submission without a resume, which the review explicitly shows.
+
+A successful submission returns a reference for the reviewed employer and job. If the request was sent but the reference could not be verified, check the simulator before retrying to avoid a duplicate.
+
 ## Scope and limits
 
 Supply one employer per action request. Use the printed link, employer name, or Site A or Site B after introducing the link. Unqualified requests default to the current site. If a request names both jobs, separate the changes into two messages. Scope detection uses a limited set of phrases. Check the employer printed at the permission prompt.
 
 The current session remembers confirmed preferences, generated versions, attachments, consent and submission references separately for each job. The jobs share the applicant conversation and initial profile. The memory reflects agent actions and does not continuously monitor manual browser changes. Closing the session ends this memory. Local run traces include candidate data and decisions. Use synthetic data.
 
-These controls apply to `--normal`. The frozen study runners are unchanged. The runner checks field corrections against both open forms. Final application review and application approval invalidation remain follow-up work.
+These controls apply to `--normal`. The frozen study runners are unchanged. The runner checks field corrections against both open forms.
 
 ## Checks
 
@@ -42,6 +50,7 @@ These controls apply to `--normal`. The frozen study runners are unchanged. The 
 C:\CS6983-clean\.venv\Scripts\python.exe -X utf8 -m unittest discover -s tests
 C:\CS6983-clean\.venv\Scripts\python.exe -X utf8 tests/live_normal_chat.py
 C:\CS6983-clean\.venv\Scripts\python.exe -X utf8 tests/live_resume_correction.py
+C:\CS6983-clean\.venv\Scripts\python.exe -X utf8 tests/live_final_review.py
 ```
 
 The live checks use local Qwen with scripted applicant replies. They do not count as user testing.

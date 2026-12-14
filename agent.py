@@ -450,7 +450,11 @@ def run_application(args, applicant=None):
                 try:
                     user_message = ''
                     while not user_message:
-                        user_message = (applicant.read if applicant else input)('You (or /quit): ').strip()
+                        if control and control.review_change:
+                            change, control.review_change = control.review_change, None
+                            user_message = applicant.read('You (or /quit): ', reply=change)
+                        else:
+                            user_message = (applicant.read if applicant else input)('You (or /quit): ').strip()
                         if not applicant:
                             continue
                         if user_message.lower() == '/jobs':
@@ -783,7 +787,8 @@ def run_application(args, applicant=None):
                             else:
                                 print('Review the draft, then type /approve or request an edit. Attachment requires separate permission.')
                         elif name == 'click':
-                            result = click_element(page, params['selector'])
+                            result = (control.submit(page, active_site, params['selector'], click_element)
+                                      if control else click_element(page, params['selector']))
                             if args.two_sites and isinstance(result, dict) and result.get('submission') == 'recorded':
                                 confirmed_submissions.add(active_site)
                                 if control:
@@ -850,6 +855,9 @@ def run_application(args, applicant=None):
                         print(exc)
                     except Exception as exc:
                         result = 'Tool error: ' + str(exc)
+                        if control and name == 'click':
+                            blocked = True
+                            print('I could not verify submission. Check the application before trying again.')
                         if control and name in ('fill', 'select'):
                             blocked = True
                             print('I could not confirm that change. Please check the form before continuing.')
