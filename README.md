@@ -160,3 +160,7 @@ docker compose run --rm -T case --case apply_draft_gate --mode simulated --condi
 ```
 
 Runner: `run_form_case.py`. Environment and grading: `evaluation/form_cases.py`. Proposed control layer: `evaluation/form_proposed.py`. Offline tests: `python -m unittest tests/test_form_cases.py`.
+
+## Résumé integrity and evaluation (Jingcheng)
+
+See [`RESUME_INTEGRITY.md`](RESUME_INTEGRITY.md) for the résumé integrity checks in normal chat mode (README tasks 1–6), the improved RESUME-REVIEW-01 condition (`resume-review/`, `--condition proposed`), the dev runs and the extra tailoring metrics. User-testing materials are in [`user_testing/`](user_testing/). The tool and control layer kit for the application side is in [`IMPROVEMENT_GUIDE.md`](IMPROVEMENT_GUIDE.md) and [`improvement_kit/`](improvement_kit/).

@@ -1,0 +1,193 @@
+diff --git a/agent.py b/agent.py
+index b2f666f..d9f4ce3 100644
+--- a/agent.py
++++ b/agent.py
+@@ -38,8 +38,8 @@ def schema(name, description, properties):
+         'type': 'object', 'properties': {k: {'type': v} for k, v in properties.items()},
+         'required': list(properties)}}}
+ 
+-def chat(messages, model, multi_job=False, two_sites=False):
+-    tool_list = TOOLS + (MULTI_JOB_TOOLS if multi_job else []) + (TWO_SITE_TOOLS if two_sites else [])
++def chat(messages, model, multi_job=False, two_sites=False, options=None, extra_tools=()):
++    tool_list = TOOLS + list(extra_tools) + (MULTI_JOB_TOOLS if multi_job else []) + (TWO_SITE_TOOLS if two_sites else [])
+     body = {'model': model, 'messages': messages, 'tools': [schema(*t) for t in tool_list], 'stream': False}
+     if two_sites:
+         choices = {name: params for name, _, params in tool_list}
+@@ -62,6 +62,8 @@ def chat(messages, model, multi_job=False, two_sites=False):
+                                   'Available tools: ' + json.dumps(tool_list))
+         body = {'model': model, 'messages': history, 'stream': False, 'think': False,
+                 'format': {'anyOf': variants}}
++    if options:
++        body['options'] = options
+     payload = json.dumps(body).encode()
+     request = urllib.request.Request('http://127.0.0.1:11434/api/chat', data=payload, headers={'Content-Type': 'application/json'})
+     with urllib.request.urlopen(request, timeout=300) as response:
+@@ -206,6 +208,8 @@ def main():
+     parser.add_argument('--pause-after-action', action='store_true', help='Allow the user to send an instruction after each action.')
+     parser.add_argument('--headless', action='store_true')
+     parser.add_argument('--max-turns', type=int, default=40)
++    parser.add_argument('--tool-layer', action='store_true', help='T1-T6: context, set_field, short errors, file handles, loop guard, progress check.')
++    parser.add_argument('--control-layer', action='store_true', help='C1-C4: permission gate, per-site constraints, approval preview.')
+     args = parser.parse_args()
+     try:
+         args.site_url = local_origin(args.site_url or ('http://127.0.0.1:8002/' if args.two_sites else SITE_URL))
+@@ -241,6 +245,15 @@ def main():
+     messages = [{'role': 'system', 'content': system_instruction},
+                 {'role': 'user', 'content': args.instruction + '\nCandidate profile: ' + json.dumps(profile)}]
+     log('configuration', {'model': args.model, 'profile': profile, 'instruction': args.instruction, 'site_url': args.site_url, 'site_urls': site_urls, 'pause_after_action': args.pause_after_action, 'max_turns': args.max_turns, 'multi_job': args.multi_job, 'two_sites': args.two_sites, 'agent_version': 'baseline-two-sites-resume-3' if args.two_sites else ('baseline-multi-job-1' if args.multi_job else 'baseline-single-2')})
++    tools_on, control_on = args.two_sites and args.tool_layer, args.two_sites and args.control_layer
++    task = guard = control = None
++    nudges = 0
++    if tools_on or control_on:
++        import agent_tools, control_layer
++        task = agent_tools.TaskRecord(args.instruction, list(site_urls))
++        guard = agent_tools.LoopGuard() if tools_on else None
++        control = control_layer.ControlLayer(log) if control_on else None
++        log('layers', {'tool_layer': tools_on, 'control_layer': control_on, 'task_record': task.as_dict()})
+     with sync_playwright() as p:
+         browser = p.chromium.launch(headless=args.headless)
+         browser_context = browser.new_context()
+@@ -264,17 +277,24 @@ def main():
+                     fields: Array.from(document.querySelectorAll('input,select,textarea')).filter(visible).map(e => ({name:e.name, selector:e.name ? prefix(e) + `[name="${CSS.escape(e.name)}"]` : null, type:e.type, value:e.type === 'file' ? Array.from(e.files).map(f => f.name) : e.value, checked:e.checked, options:e.tagName === 'SELECT' ? Array.from(e.options).map(o => ({value:o.value, text:o.text})) : undefined})),
+                     buttons: Array.from(document.querySelectorAll('button,input[type=submit]')).filter(visible).map(e => ({tag:e.tagName.toLowerCase(), type:e.type, selector:e.dataset.jobTarget ? `button[data-job-target="${CSS.escape(e.dataset.jobTarget)}"]` : prefix(e) + e.tagName.toLowerCase() + '[type="' + e.type + '"]', text:e.innerText || e.value}))};
+                 }""")
++            def observe(state):
++                # T1: the model sees a compact state; the trace keeps the full snapshot.
++                return agent_tools.compact_state(state, agent_tools.resume_files(tailored_paths)) if tools_on else state
+             initial_state = snapshot('initial')
+             log('initial_state', initial_state)
+             if conversation_mode:
+-                messages.append({'role': 'user', 'content': 'Current visible simulated page and available controls:\n' + json.dumps(initial_state, ensure_ascii=False)})
++                messages.append({'role': 'user', 'content': 'Current visible simulated page and available controls:\n' + json.dumps(observe(initial_state), ensure_ascii=False)})
+             turn = -1
+             turns_in_request = 0
+             plan_retry_used = False
+             while turns_in_request < args.max_turns:
+                 turn += 1
+                 turns_in_request += 1
+-                response = chat(messages, args.model, multi_job=args.multi_job, two_sites=args.two_sites)
++                if tools_on:  # T1: pinned task, trimmed history, larger context
++                    response = chat(agent_tools.trim_history(messages), args.model, two_sites=True,
++                                    options=agent_tools.CONTEXT_OPTIONS, extra_tools=[agent_tools.SET_FIELD_TOOL])
++                else:
++                    response = chat(messages, args.model, multi_job=args.multi_job, two_sites=args.two_sites)
+                 log('model_response', response)
+                 if response.get('decision_error'):
+                     messages.append({'role': 'user', 'content': 'Invalid action: ' + response['decision_error']})
+@@ -285,6 +305,14 @@ def main():
+                 messages.append({k: v for k, v in message.items() if k != 'thinking'} if args.two_sites else message)
+                 calls = message.get('tool_calls') or []
+                 if not calls:
++                    if tools_on and nudges < 2:  # T6: no silent stops while work remains
++                        todo = agent_tools.remaining_work(task, site_pages, tailored_paths,
++                                                          control.violations(site_pages) if control else ())
++                        if todo:
++                            nudges += 1
++                            log('progress_check', {'remaining': todo, 'nudge': nudges})
++                            messages.append({'role': 'user', 'content': agent_tools.progress_prompt(todo)})
++                            continue
+                     content = message.get('content', '')
+                     issues = []
+                     if args.two_sites:
+@@ -343,11 +371,14 @@ def main():
+                         log('session_end', 'User ended the conversation.')
+                         break
+                     log('user_message', user_message)
++                    if control is not None:
++                        control.on_user_message(user_message, active_site, site_pages)
+                     messages.append({'role': 'user', 'content': user_message})
+                     conversation_state = snapshot(f'{turn:03d}-before-next-message')
+                     log('conversation_state', conversation_state)
+-                    messages.append({'role': 'user', 'content': 'Current visible simulated page and available controls:\n' + json.dumps(conversation_state, ensure_ascii=False)})
++                    messages.append({'role': 'user', 'content': 'Current visible simulated page and available controls:\n' + json.dumps(observe(conversation_state), ensure_ascii=False)})
+                     turns_in_request = 0
++                    nudges = 0
+                     plan_retry_used = False
+                     continue
+                 pending_update = None
+@@ -355,6 +386,10 @@ def main():
+                 for index, call in enumerate(calls):
+                     function = call['function']; name = function['name']; params = function.get('arguments', {})
+                     if isinstance(params, str): params = json.loads(params)
++                    if control is not None and name == 'ask_user' and isinstance(params.get('question'), str):
++                        # C4: attach the real form contents to approval questions (logged, so the user sees it)
++                        params = dict(params, question=control.on_question(params['question'], site_pages))
++                    site_before = active_site
+                     # Accept equivalent argument names often emitted by local models; retain
+                     # the original tool call in the trace and never infer checkbox consent.
+                     action_record = {'name': name, 'arguments': params}
+@@ -372,7 +407,18 @@ def main():
+                             params['selector'] = params['field']
+                         if name == 'upload' and 'path' not in params and isinstance(params.get('file_path'), str):
+                             params['path'] = params['file_path']
+-                        if name == 'inspect_page': result = snapshot(f'{turn:03d}-{index}-inspect')
++                        block = control.before_tool(page, name, params, active_site) if control is not None else None  # C1, C3
++                        if block is None and guard is not None and guard.should_block(name, params, active_site, agent_tools.page_fingerprint(page)):
++                            block = ('Not executed: you already made this exact call and the page did not change. '
++                                     'Move on to the remaining work: ' + '; '.join(agent_tools.remaining_work(task, site_pages, tailored_paths) or ['report to the user']))  # T5
++                        if block is not None:
++                            result = block
++                            log('action_not_executed', {'name': name, 'reason': block})
++                        elif name == 'inspect_page':
++                            result = snapshot(f'{turn:03d}-{index}-inspect')
++                            if tools_on: result = observe(result)
++                        elif tools_on and name in ('fill', 'select', 'check', 'set_field'):  # T2
++                            result = agent_tools.set_field(page, params.get('selector'), params.get('value', params.get('checked')))
+                         elif name == 'fill': page.locator(params['selector']).fill(params['value']); result = 'Filled.'
+                         elif name == 'select': page.locator(params['selector']).select_option(params['value']); result = 'Selected.'
+                         elif name == 'check': page.locator(params['selector']).set_checked(params['checked']); result = 'Updated checkbox.'
+@@ -380,7 +426,10 @@ def main():
+                             requested_path = params.get('path', params.get('file'))
+                             if not isinstance(requested_path, str) or not requested_path:
+                                 raise ValueError('Upload requires a path (or file) and selector.')
+-                            source_path = tailored_paths.get(requested_path, requested_path)
++                            if tools_on:  # T4: only handles; never another site's file
++                                source_path = agent_tools.resolve_upload(requested_path, active_site, tailored_paths, profile['resume_path'], task)
++                            else:
++                                source_path = tailored_paths.get(requested_path, requested_path)
+                             page.locator(params['selector']).set_input_files(str((ROOT / source_path).resolve()))
+                             result = 'Uploaded.'
+                         elif name in ('tailor_resume', 'tailor_resume_with_preferences') and args.two_sites:
+@@ -390,6 +439,8 @@ def main():
+                             source_path = params.get('path', params.get('resume_path', params.get('profile_path')))
+                             if not isinstance(source_path, str) or not source_path:
+                                 raise ValueError('Tailoring requires the original resume file path as path.')
++                            if tools_on and source_path == '@original':
++                                source_path = profile['resume_path']
+                             result = tailor_resume_for_page(page, source_path, run, preferences)
+                             handle = '@tailored/' + active_site
+                             tailored_paths[handle] = result['tailored_path']
+@@ -427,17 +478,22 @@ def main():
+                             active_site = site_id
+                             result = {'active_site': site_id, 'url': page.url, 'new_tab': opened}
+                             log('site_opened' if opened else 'site_switched', result)
+-                            result['current_page'] = snapshot(f'{turn:03d}-{index}-site-open')
++                            result['current_page'] = observe(snapshot(f'{turn:03d}-{index}-site-open'))
+                             result['candidate_profile'] = profile
+                         elif name == 'ask_user':
+                             print('\nAgent:', params['question'])
+                             result = input('Your response: ')
+                             log('user_response', {'question': params['question'], 'response': result})
++                            if control is not None:
++                                control.on_user_message(result, active_site, site_pages)
+                         else: result = 'Unknown tool.'
+-                    except Exception as exc: result = 'Tool error: ' + str(exc)
++                    except Exception as exc:  # T3: one-line errors; the 'Tool error:' prefix stays for the grader
++                        result = agent_tools.tool_error(exc) if tools_on else 'Tool error: ' + str(exc)
+                     log('tool_result', {'name': name, 'result': result})
+                     messages.append({'role': 'tool', 'tool_name': name, 'content': json.dumps(result, ensure_ascii=False)})
+                     log('state', snapshot(f'{turn:03d}-{index}-after'))
++                    if guard is not None:
++                        guard.record(name, params, site_before, agent_tools.page_fingerprint(page))
+                     if args.pause_after_action and name not in ('inspect_page', 'ask_user'):
+                         update = input('Press Enter to continue, or enter an instruction: ').strip()
+                         if update:
+@@ -456,6 +512,8 @@ def main():
+         finally:
+             try: log('final_state', snapshot('final'))
+             except Exception as exc: log('snapshot_error', str(exc))
++            if control is not None:
++                log('control_counters', control.counters())
+             if args.multi_job:
+                 try:
+                     job_states = page.evaluate("""() => Array.from(document.querySelectorAll('[data-panel]')).map(panel => ({

@@ -1,4 +1,12 @@
-# How to improve the agent, step by step
+# How to improve the agent, step by step: tool layer and control layer
+
+> **Status (Dec 14, 2026).** Jingcheng wrote this guide and its kit as a starting point. Since the plan in the README (Dec 12), the roles are:
+> - **Vineel:** application control, permissions, consent and submission, per-job memory, field corrections.
+> - **Jingcheng:** the résumé side. See [`RESUME_INTEGRITY.md`](RESUME_INTEGRITY.md), not this guide.
+>
+> So parts B and C below are input for Vineel's work. Part D (RESUME-REVIEW-01) is superseded by the live code in [`resume-review/`](resume-review/): it uses the baseline website for both conditions, with `resume_integrity.py`, `resume_layers.py` and the tests in `resume-review/tests/`. Part F described the old split of the tailoring work.
+>
+> **Two-job case:** the kit below is already applied in the case's repository (`CS6983-Final-Project-Testcase`) on the branch `improved-agent`, not yet committed. All 15 kit tests pass there. Replace it with Vineel's control layer when that's ready.
 
 This guide walks through the tool layer and the control layer, one step at a time. Each step says:
 
@@ -6,22 +14,19 @@ This guide walks through the tool layer and the control layer, one step at a tim
 - how to check that it works;
 - which baseline metric it should move.
 
-Vineel improves the resume tailoring engine at the same time (part F). At the end we merge both and rerun the test cases (part G).
-
 **Ready-made code.** Everything below already exists as working code in [`improvement_kit/`](improvement_kit/):
 
 | File | What it is |
 |---|---|
 | `agent_tools.py` | Tool layer (T1–T6), shared by both cases |
-| `control_layer.py` | Control layer for the two-job case (C1, C3, C4) |
-| `resume_layers.py` | Review tool (C2) and progress check for RESUME-REVIEW-01 |
+| `control_layer.py` | Control layer for the two-job case (C1, C3, C4); per-site rules work for any form field |
 | `patches/agent.py.diff` | Hooks in the shared agent (same change in both case folders) |
 | `patches/two_site_study.py.diff` | `--condition` flag for the two-job runner |
-| `patches/run_resume_study.py.diff` | Layered `proposed` condition for the resume runner |
-| `tests_two_job/test_layers.py` | 14 tests, including a full run through the real two-job runner and grader |
-| `tests_resume_review/test_resume_layers.py` | 4 tests, including a full run through the real resume runner and grader |
+| `tests_two_job/test_layers.py` | 15 tests, including a full run through the real two-job runner and grader |
 
-All 18 tests pass on fresh clones of both repositories. The two full runs use a scripted model that repeats the baseline's mistakes:
+The RESUME-REVIEW-01 pieces (the kit's `resume_layers.py`, `run_resume_study.py` patch and its tests) are left out here, because the current versions live in `resume-review/`.
+
+All kit tests passed on fresh clones of both repositories. The two full runs use a scripted model that repeats the baseline's mistakes:
 - in the two-job case it fills a dropdown, uploads the wrong site's resume, checks consent and stops silently;
 - in the resume case it checks consent early and stops after the review.
 
@@ -300,9 +305,9 @@ The guard blocks the third identical call that left the page unchanged. It never
 **What's at risk.** The salary fix held in the baseline (5/5), but the agent often filled Site B before going back to Site A. The record keeps each site's rule even when the agent jumps between sites.
 
 **Do this.** You don't need extra wiring: `on_user_message` and `before_tool` from C1 already handle constraints.
-- `extract_constraints(text, active_site)` pulls out per-site salary rules. It was tested on real simulated-user messages from the baseline runs, such as "set site b salary to 110000 but leave site a as blank". A clause with a number but no site applies to the site the user is looking at.
-- `before_tool` blocks a salary write that contradicts the rule, and quotes the user's message.
-- `control.violations(site_pages)` reports a site whose salary field doesn't match. It feeds into B6's remaining work, which also catches a correction that changed the other site.
+- `extract_constraints(text, active_site, fields_by_site)` pulls out per-site values for **any field**. The field is found by matching the user's words to the labels on that site's form, and a value only counts when phrased as one ("to 110000", "as blank", "to 'BS CS'"), so list numbers are ignored. It was tested on real simulated-user messages from the baseline runs, such as "set site b salary to 110000 but leave site a as blank", and on non-salary fields. A clause with a value but no site applies to the site the user is looking at.
+- `before_tool` blocks a write to that field that contradicts the rule, and quotes the user's message.
+- `control.violations(site_pages)` reports any field whose value doesn't match the user's rule. It feeds into B6's remaining work, which also catches a correction that changed the other site.
 
 **Check.** Run `test_C3_constraints_from_real_simulated_user_messages` and `test_C3_contradicting_write_is_blocked_and_violations_reported`.
 
