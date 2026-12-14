@@ -109,6 +109,14 @@ class FinalReview(unittest.TestCase):
             self.submit()
         self.assertFalse(self.output.exists())
 
+    def test_interruption_before_post_cancels_authorization(self):
+        def interrupted(page, selector):
+            self.control.interrupt.request()
+            return click_element(page, selector)
+        with patch('builtins.input', return_value='submit'), self.assertRaises(Blocked):
+            self.control.submit(self.page, self.site, 'button', interrupted)
+        self.assertFalse(self.output.exists())
+
     def test_same_name_different_bytes(self):
         self.attach()
         def swap(prompt):

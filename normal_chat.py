@@ -4,6 +4,7 @@ from pathlib import Path
 import re
 from threading import Thread
 
+from application_interrupt import Interrupt
 from resume_profile import extract_profile
 from resume_relevance import extract_text, MAX_UPLOAD
 from two_site_server import ThreadingHTTPServer, make_handler
@@ -11,6 +12,7 @@ from two_site_server import ThreadingHTTPServer, make_handler
 
 class ApplicantChat:
     def __init__(self, employers):
+        self.interrupt = Interrupt()
         self.employers = employers
         self.sites = {}
         self.profile = {}
@@ -19,7 +21,7 @@ class ApplicantChat:
 
     def read(self, prompt, reply=None):
         while True:
-            text = (reply if reply is not None else input(prompt)).strip()
+            text = (reply if reply is not None else self.interrupt.read(prompt)).strip()
             reply = None
             if text.lower() in ('/quit', '/exit'):
                 raise EOFError
@@ -66,4 +68,5 @@ def applicant_session():
             employers[url] = site
             print(f'{label}: {url}', flush=True)
         print('Attach a TXT, PDF or DOCX with /resume <path>. Type /jobs for job status or /quit to finish.')
+        print('Ctrl+C or /pause pauses work. Use /continue to replan, /stop to cancel, or type a correction at a prompt.')
         yield ApplicantChat(employers)

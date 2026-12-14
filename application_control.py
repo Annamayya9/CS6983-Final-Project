@@ -6,7 +6,10 @@ import re
 from application_state import Applications
 from application_intent import CONTROLS, TITLES, instructions, literal, question_field
 from application_review import Blocked, Review
-from resume_profile import FIELDS, LABELS, wants_profile
+from application_interrupt import Interrupt, command
+from application_flow import workflow
+from resume_profile import FIELDS, LABELS, wants_profile, extract_profile
+from resume_edits import applicant_achievement, requested_bullets, resume_edit_request
 
 
 TYPES = {'fill': {'text', 'email', 'textarea'}, 'select': {'select-one'},
@@ -19,14 +22,72 @@ def sponsorship_answer(question, answer):
 
 
 class Control:
-    def __init__(self, log):
+    def __init__(self, log, interrupt=None):
         self.memory = Applications()
         self.log = log
         self.pages = {}
         self.sessions = {}
-        self.review_change = None
+        self.next_input = None
+        self.interrupt = interrupt or Interrupt()
+        self.paused = False
+        self.previous_intent = {}
         self.pending = None
         self.clarify = None
+        self.workflow = self.resume_flow = None
+        self.salary_offered = False
+
+    def checkpoint(self):
+        if self.interrupt.requested:
+            self.interrupt.requested = False
+            self.next_input = '/pause'
+            raise Blocked('Interrupted before the next action.')
+
+    def discard_unapplied(self):
+        # Cancel only the outstanding changes from this request, never browser edits.
+        job = self.memory.jobs.get(self.memory.target)
+        if not job:
+            return
+        for key in self.values:
+            current = job.intent.get(key)
+            if current and current['requested'] != current['verified']:
+                if key in self.previous_intent:
+                    job.intent[key] = self.previous_intent[key]
+                else:
+                    del job.intent[key]
+
+    def halt(self, pause):
+        target = self.memory.target
+        job = self.memory.jobs.get(target)
+        self.paused = bool(pause and job and not job.reference and self.memory.request != '/resume')
+        self.pending = self.clarify = self.next_input = None
+        self.interrupt.requested = False
+        for entry in self.memory.jobs.values():
+            entry.grants.clear()
+        for session in self.sessions.values():
+            session.pending_addition.clear()
+            session.confirmed_addition.clear()
+            session.last_blocked.clear()
+        self.log('application_paused' if self.paused else 'application_stopped', dict(site=target))
+        if not self.paused:
+            self.workflow = self.resume_flow = None
+            self.discard_unapplied()
+            self.memory.target = None
+            self.memory.request = ''
+            self.values = {}
+            self.mentioned = set()
+            self.broad = False
+
+    def redirect(self, reply):
+        if reply.casefold() in ('/quit', '/exit'):
+            raise EOFError
+        if reply.casefold().rstrip('.!') in ('no thanks', 'no thank you', 'not now', 'skip it'):
+            return
+        if command(reply) or reply.startswith('/') or len(reply.split()) > 1:
+            if self.workflow in ('apply', 'submit') and instructions(reply)[1]:
+                self.resume_flow = (self.memory.target, self.workflow)
+            self.pending = self.clarify = None
+            self.next_input = reply
+            self.log('user_intervention', reply)
 
     def integrity(self, site):
         from resume_integrity import IntegritySession
@@ -37,11 +98,15 @@ class Control:
         return session
 
     def start(self, applicant, current, text):
+        if self.paused:
+            self.discard_unapplied()
+        self.paused = False
         self.pending = None
         clarification, self.clarify = self.clarify, None
         if clarification and current == self.memory.target and not applicant.attachment:
             value = literal(clarification, text)
             if value is not None and self.memory.resolve(applicant.sites, current, text) == current:
+                self.mentioned.add(clarification)
                 self.values[clarification] = value
                 self.memory.jobs[current].request_value(clarification, value, 'user_answer')
                 self.log('application_scope', self.memory.context())
@@ -49,8 +114,19 @@ class Control:
         self.offered = False
         self.memory.start(applicant.sites, current, text, applicant.profile, applicant.attachment)
         target = self.memory.target
+        previous, self.resume_flow = self.resume_flow, None
+        self.workflow = workflow(text) if target else None
+        if previous and previous[0] == target and not re.search(
+                r"\b(?:stop|cancel|only|not|never|don't|without|instead|skip|pause|unsubmitted)\b|\?", text, re.I):
+            self.workflow = previous[1]
+        else:
+            self.salary_offered = False
         self.mentioned, self.values = instructions(self.memory.edit)
         self.broad = wants_profile(text) and '?' not in text
+        if self.workflow in ('apply', 'submit'):
+            self.broad = True
+        if resume_edit_request(text):
+            self.mentioned, self.values, self.broad = set(), {}, False
         if any(phrase in text.casefold() for phrase in ('just discuss', 'only discuss', 'do not change anything', "don't change anything")):
             self.values.clear()
             self.broad = False
@@ -58,12 +134,16 @@ class Control:
             job = self.memory.jobs[target]
             if applicant.attachment:
                 job.intent = {k: v for k, v in job.intent.items() if v['source'] != 'resume'}
+            self.previous_intent = job.intent.copy()
             self.integrity(target).on_user_message(text, target)
             for key, value in self.values.items():
                 job.request_value(key, value, 'user_instruction')
         self.log('application_scope', self.memory.context())
 
     def asking(self, applicant, site, question):
+        if resume_edit_request(self.memory.request):
+            self.pending = (site, 'resume_edit', question)
+            return
         key = question_field(question)
         if (key and site == self.memory.target == self.memory.resolve(applicant.sites, site, question)
                 and (self.broad or not self.mentioned or key in self.mentioned)):
@@ -71,10 +151,39 @@ class Control:
         else:
             self.pending = None
 
-    def response(self, applicant, site, question, answer):
+    def response(self, applicant, site, question, answer, draft=None):
         pending, self.pending = self.pending, None
         if pending and pending[0] == site and pending[2] == question and not applicant.attachment:
             key = pending[1]
+            if key == 'resume_edit':
+                self.require_site(site)
+                reply = answer.strip().lower().rstrip('.!')
+                request = self.memory.request
+                supplied = applicant_achievement(request)
+                targets = requested_bullets(request, draft) if draft else None
+                if (not supplied and targets and len(targets) == 1 and
+                        self.memory.resolve(applicant.sites, site, answer) == site and
+                        re.match(r"^I(?:['’]ve)?\s+", answer, re.I)):
+                    # Bind a separately supplied fact to the original destination.
+                    # Never incorporate any wording from the model's question.
+                    combined = request.rstrip(' .!:') + ' ' + answer
+                    fact = applicant_achievement(combined)
+                    if fact:
+                        self.memory.request = combined
+                        self.integrity(site).on_user_message(answer, site)
+                        return {'source': 'applicant_answer', 'function': {'name': 'add_achievement',
+                                'arguments': {'destination': targets[0], 'achievement': fact}}}
+                if reply in ('yes', 'no', 'maybe'):
+                    if reply == 'yes' and supplied:
+                        # Continue the original request only. The model's question
+                        # cannot establish evidence, approval or a form value.
+                        if targets and len(targets) == 1:
+                            return {'source': 'applicant_answer', 'function': {'name': 'add_achievement',
+                                    'arguments': {'destination': targets[0], 'achievement': supplied}}}
+                        return
+                    raise Blocked('Draft unchanged. Tell me the bullet and the wording you want to use.')
+                self.start(applicant, site, applicant.last_request)
+                return
             value = literal(key, answer)
             if value is not None and self.memory.resolve(applicant.sites, site, answer) == site:
                 job = self.require_site(site)
@@ -92,19 +201,20 @@ class Control:
         self.start(applicant, site, applicant.last_request)
 
     def require_site(self, site):
-        if not site or site != self.memory.target:
+        if self.paused or not site or site != self.memory.target:
             raise Blocked('Please name one employer or provide its link for this action.')
         return self.memory.jobs[site]
 
     def confirm(self, job, action, description, token):
         prompt = f'\nPermission | {job.label} | {description}\nType {token} to confirm or press Enter to decline: '
-        reply = input(prompt).strip().casefold()
+        answer = self.interrupt.read(prompt)
+        reply = answer.casefold()
         self.log('permission_decision', dict(site=job.site, action=action, description=description,
                                              granted=reply == token, scope='once'))
-        if reply in ('/quit', '/exit'):
-            raise EOFError
         if reply != token:
-            raise Blocked(f'I left {job.label} unchanged.')
+            self.redirect(answer)
+            raise Blocked(f'I skipped that action for {job.label}.')
+        self.checkpoint()
 
     def snapshot(self):
         return {(site, field): value for site, page in self.pages.items() if not page.is_closed()
@@ -162,17 +272,28 @@ class Control:
         if not self.broad:
             return None
         proposed = {}
+        approved = self.integrity(site).versions.approved_version(site)
+        history = None
+        if approved and 'experience' not in job.intent:
+            data = Path(approved['path']).read_bytes()
+            if hashlib.sha256(data).hexdigest() != approved['sha256']:
+                raise Blocked('The approved résumé changed. Please review it again.')
+            history = extract_profile(data.decode('utf8')).get('experience')
         for key, field in FIELDS[site].items():
             value = self.supported(job, key)
+            if key == 'experience' and history and key not in self.mentioned:
+                value = history
             if value and not before[site, field].strip():
                 proposed[key] = value
         if not proposed:
             return None
         lines = [f"{LABELS[k]}: {v}" for k, v in proposed.items()]
-        self.confirm(job, 'resume_profile', 'Fill these empty fields?\n' + '\n'.join(lines), 'fill')
+        note = ' Work history uses the approved résumé.' if history and 'experience' in proposed else ''
+        self.confirm(job, 'resume_profile', 'Fill these empty fields?' + note + '\n' + '\n'.join(lines), 'fill')
         if self.snapshot() != before:
             raise Blocked('A form changed during review. Please check the drafts before continuing.')
         for key, value in proposed.items():
+            self.checkpoint()
             job.request_value(key, value, 'resume')
             selector = f'form [name="{FIELDS[site][key]}"]'
             self.log('tool_call', dict(name='fill', site_id=site, url=page.url, source=job.intent[key]['source'],
@@ -224,6 +345,8 @@ class Control:
         if job.reference:
             raise Blocked(f'{job.label} is already submitted.')
         request = self.memory.request.lower().replace('\u2019', "'")
+        if name in TYPES and resume_edit_request(request):
+            raise Blocked('This request is limited to the résumé draft.')
         if any(t in request for t in ('just discuss', 'only discuss', 'do not change anything', "don't change anything")):
             raise Blocked('This request is for discussion only.')
         # Explicit limits narrow the scope. They can never grant permission.
@@ -255,6 +378,19 @@ class Control:
             allowed = {'upload': r'attach|upload', 'check': r'consent|check|agree', 'click': r'submit|send'}
             if not re.search(r'\b(?:' + allowed[name] + r')\b', request):
                 raise Blocked('I kept the other parts of this application unchanged.')
+        if name in ('fill', 'select'):
+            # A model can repeat a successful select as a fill. Verify the exact
+            # control and live value before treating that proposal as redundant.
+            node = page.locator(params['selector'])
+            if node.count() == 1:
+                field = node.get_attribute('name')
+                key = next((k for k, f in CONTROLS[site].items() if f == field), None)
+                entry = job.intent.get(key)
+                if (entry and params['value'] == entry['requested'] == entry['verified']
+                        and node.evaluate('(e, field) => e === document.querySelector("form [name=" + field + "]")', field)
+                        and node.input_value() == params['value']):
+                    self.log('duplicate_skipped', dict(site=site, field=key))
+                    return 'verified'
         field, label = self.target(page, name, params)
         if name in ('fill', 'select'):
             key = next((k for k, f in CONTROLS[site].items() if f == field), None)
@@ -327,6 +463,8 @@ class Control:
             else:
                 self.confirm(job, 'withdraw consent', 'Clear the consent checkbox?', 'clear')
         elif name == 'click':
+            if not self.workflow and not re.search(r'\b(?:apply|submit|send)\b', request):
+                raise Blocked('Consent does not authorize submission. Ask to submit when ready.')
             missing = self.missing_details(page, site)
             if missing:
                 raise Blocked('Please provide the remaining required details: ' + ', '.join(missing) + '.')
@@ -340,22 +478,20 @@ class Control:
         description = reviewed.describe()
         self.log('final_review', dict(site=site, job_id=reviewed.job_id, fields=dict(reviewed.fields),
                                       version=reviewed.version, sha256=reviewed.digest))
-        reply = input(f'\nPermission | {job.label} | {description}\n'
+        reply = self.interrupt.read(f'\nPermission | {job.label} | {description}\n'
                       'Type submit to send this simulated application, describe a correction, '
                       'or press Enter to cancel: ').strip()
         granted = reply.casefold() == 'submit'
         self.log('permission_decision', dict(site=site, action='submit', description=description,
                                              granted=granted, scope='once'))
-        if reply.casefold() in ('/quit', '/exit'):
-            raise EOFError
         if not granted:
-            if reply.casefold() not in ('', 'yes', 'no', 'cancel', 'stop', 'ok'):
-                self.review_change = reply
+            self.redirect(reply)
             raise Blocked(f'Nothing was sent to {job.label}.')
         try:
             if self.require_site(site) is not job or Review.capture(page, job, versions) != reviewed:
                 raise Blocked('The form changed during review. Please review it again before submitting.')
-            result = reviewed.send(page, click, selector)
+            self.checkpoint()
+            result = reviewed.send(page, click, selector, self.interrupt)
         except Blocked as exc:
             self.log('submission_unverified', dict(site=site, reason=str(exc)))
             raise

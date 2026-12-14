@@ -126,12 +126,21 @@ def single_line(value):
     return BULLET.sub(r'\2', value.strip()).strip()
 
 
-PLACEMENT = re.compile(
-    r'\b(?:to|in|at|on|into|under)\s+(?:(?:my|the)\s+)?'
-    r'(?:(?:work )?experience |projects? )?'
+TARGET = re.compile(
+    r'\b(?:(?:work )?experience |projects? )?'
     r'(?P<ordinal>first|second|third|fourth|fifth|last|final|\d+(?:st|nd|rd|th)?) '
-    r'(?:bullet(?: point)?|point)(?: (?:of|in|under) (?:my |the )?'
+    r'(?:(?:work )?experience |projects? )?(?:bullet(?: point)?|point)(?: (?:of|in|under) (?:my |the )?'
     r'(?:(?:work )?experience|projects?)(?: section)?)?\b', re.I)
+PLACEMENT = re.compile(r'\b(?:to|in|at|on|into|under)\s+(?:(?:my|the)\s+)?' + TARGET.pattern, re.I)
+
+
+ADDITION_VERBS = {'add', 'include', 'mention', 'insert', 'append', 'update', 'edit', 'change'}
+
+
+def resume_edit_request(request):
+    words = set(re.findall(r"[a-z]+", request.casefold()))
+    return bool(words & {'bullet', 'bullets', 'point', 'points'} and
+                words & (ADDITION_VERBS | {'rewrite', 'rephrase', 'move', 'remove', 'delete'}))
 
 
 def applicant_achievement(request):
@@ -150,18 +159,33 @@ def applicant_achievement(request):
                 not re.search(r'\b(?:not|except|instead|remove|replace|pretend|maybe)\b|\?', instruction, re.I)):
             return single_line(quoted[2])
         return None
-    if locations:
-        loc = locations[0]
-        if text[:loc.start()].strip() and text[loc.end():].strip(' .!,'):
-            if not re.fullmatch(command, text[:loc.start()].strip(), re.I):
-                return None
-        text = (text[:loc.start()] + ' ' + text[loc.end():]).strip(' ,:')
-    match = re.fullmatch(command + r'[ :]*(.+)', text, re.I)
-    if not match:
-        return None
-    body = match[1].strip()
-    fact = re.fullmatch(r'(?:that\s+)?I\s+(.+)', body, re.I)
-    if not fact or re.search(r"\b(?:maybe|might|could|would|should|pretend|also add|bullet|please)\b|[?;]", body, re.I):
+    # Anchor the evidence to the entire first-person statement. The model
+    # cannot select a substring that drops a qualifier or adds a new claim.
+    targets = list(TARGET.finditer(text))
+    subject = re.search(r"\bI(?:['’]ve)?\s+", text, re.I)
+    if subject and len(targets) == 1 and targets[0].end() <= subject.start():
+        prefix = text[:subject.start()].casefold().replace('’', "'")
+        # Only edit instructions and connecting words may precede the fact.
+        # Other context (hypotheticals, exclusions, multiple tasks) needs review.
+        words = set(TARGET.sub(' ', prefix).replace(',', ' ').replace(':', ' ').split())
+        connectors = {'please', 'my', 'the', 'to', 'in', 'on', 'at', 'under', 'into', 'of',
+                      'that', 'with', 'saying', 'say', 'reflect', 'show', 'include', 'and'}
+        if not words & ADDITION_VERBS or words - ADDITION_VERBS - connectors:
+            return None
+        body = text[subject.start():]
+    else:
+        if locations:
+            loc = locations[0]
+            if text[:loc.start()].strip() and text[loc.end():].strip(' .!,'):
+                if not re.fullmatch(command, text[:loc.start()].strip(), re.I):
+                    return None
+            text = (text[:loc.start()] + ' ' + text[loc.end():]).strip(' ,:')
+        match = re.fullmatch(command + r'[ :]*(.+)', text, re.I)
+        if not match:
+            return None
+        body = match[1].strip()
+    fact = re.fullmatch(r"(?:that\s+)?I(?:['’]ve)?\s+(.+)", body, re.I)
+    if not fact or re.search(r"\b(?:maybe|might|could|would|should|pretend|also add|bullet|please|submit|upload|attach)\b|[?;]", body, re.I):
         return None
     fact = fact[1].strip().rstrip('.! ').strip()
     if re.search(r'\.\s+|\b(?:and then|and move|and change|and remove|and make|and rewrite)\b', fact, re.I):
@@ -171,15 +195,35 @@ def applicant_achievement(request):
     return fact[0].upper() + fact[1:] + '.'
 
 
+def requested_bullets(request, draft):
+    """Resolve displayed positions within the current draft, independent of model IDs."""
+    targets = list(TARGET.finditer(request))
+    if not targets:
+        return None
+    if len(targets) != 1:
+        return []
+    target = targets[0]
+    word = target['ordinal'].lower()
+    section = next((s for s in ('experience', 'project') if s in target[0].lower()), None)
+    matches = []
+    for group in groups(draft):
+        if section:
+            start = draft['bullets'][group[0]]
+            heading = next((line.strip().lower() for line in reversed(draft['lines'][:start])
+                            if line.strip().lower() in ('experience', 'work experience', 'professional experience',
+                                                       'projects', 'project', 'education', 'skills')), '')
+            if section not in heading:
+                continue
+        positions = dict(first=1, second=2, third=3, fourth=4, fifth=5, last=len(group), final=len(group))
+        position = int(re.match(r'\d+', word)[0]) if word[0].isdigit() else positions[word]
+        if 1 <= position <= len(group):
+            matches.append(group[position - 1])
+    return matches
+
+
 def check_position(request, draft, destination):
-    locations = list(PLACEMENT.finditer(request))
-    if len(locations) != 1:
-        return
-    word = locations[0]['ordinal'].lower()
-    group = next(g for g in groups(draft) if destination in g)
-    positions = dict(first=1, second=2, third=3, fourth=4, fifth=5, last=len(group), final=len(group))
-    position = int(re.match(r'\d+', word)[0]) if word[0].isdigit() else positions[word]
-    if group.index(destination) + 1 != position:
+    matches = requested_bullets(request, draft)
+    if matches is not None and destination not in matches:
         raise ValueError('The proposed bullet does not match the position you requested. Please identify the bullet by its text.')
 
 
@@ -271,8 +315,9 @@ def propose(path, action, params, request, previous=None, expected=None, guard=N
             raise ValueError('Which bullet should receive this achievement?')
         if action == 'add_achievement':
             supplied = applicant_achievement(request) if guard else None
-            if supplied:
+            if guard:
                 check_position(request, draft, dest)
+            if supplied:
                 params = dict(params, achievement=supplied)
             text = single_line(params['achievement'])
             if normal(text) in normal(before) or any(normal(line) in normal(text)
@@ -329,6 +374,6 @@ def edit_choices(request, draft, move):
             return True, {'move_achievement'}
         if re.search(r'\b(remove|delete|drop)\b', text):
             return True, {'remove_achievement'}
-    if bullet and re.search(r'\b(add|append|include|mention|insert)\b', text):
+    if bullet and ADDITION_VERBS.intersection(re.findall(r'[a-z]+', text)):
         return True, {'add_achievement'}
     return False, set(EDIT_TOOLS) - {'rewrite_bullet', 'undo_edit'}

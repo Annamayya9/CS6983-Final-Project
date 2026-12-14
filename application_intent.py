@@ -46,7 +46,8 @@ def literal(key, text):
 
 
 def question_field(question):
-    q = ' '.join(question.lower().split()).rstrip('?').strip()
+    q = ' '.join(question.lower().split())
+    q = re.sub(r'\? (?:select|choose|answer) yes or no[.!]?$', '?', q).rstrip('?').strip()
     matches = list(FIELD.finditer(q))
     if len(matches) != 1 or re.search(r'\b(?:and|not|without|submit|consent|attach|instead)\b|[?;]', q):
         return None
@@ -66,7 +67,7 @@ def instructions(text):
     """Return named fields and supported assignments. An unresolved mention narrows scope."""
     mentioned, values = set(), {}
     text = text.replace('\u2019', "'")
-    clean = re.sub(r'https?://\S+', '', text).strip()
+    clean = re.sub(r'\b(?:(?:for|at|on)\s+)?https?://[^\s,;]+', '', text, flags=re.I).strip()
     for clause in re.split(r'[;\n]|(?<=[.!?])\s+|,\s+|\s+and\s+', clean, flags=re.I):
         clause = clause.strip().rstrip('.!')
         matches = [m for m in FIELD.finditer(clause) if not any(e.start() <= m.start() < e.end() for e in EMAIL.finditer(clause))]

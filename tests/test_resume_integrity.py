@@ -52,6 +52,27 @@ class Fixture(unittest.TestCase):
 class FactualIntegrity(Fixture):
     """Task 2."""
 
+    def test_update_uses_applicant_fact_and_displayed_section(self):
+        path, _ = tailored(self.tmp.name, SAMPLE)
+        request = "please update the 3rd bullet in my experience saying that I've presented work to non-technical people every week"
+        key = bullet_id(path, '- Collaborated')
+        params = dict(destination=key, achievement='Presented weekly to 50 executives and raised sales 30%.')
+        revision = self.edit(path, 'add_achievement', params, request)
+        expected = 'Presented work to non-technical people every week.'
+        self.assertEqual(list(load_draft(revision.after)['additions'].values()), [dict(bullet_id=key, text=expected)])
+        for wrong in (request.replace('3rd', '2nd'), request.replace('experience', 'projects')):
+            with self.assertRaisesRegex(ValueError, 'position'):
+                self.edit(path, 'add_achievement', params, wrong)
+        with self.assertRaisesRegex(ValueError, 'position'):
+            self.edit(path, 'add_achievement', dict(params, destination=bullet_id(path, '- Added automated')),
+                      request.replace('3rd', '2nd'))
+
+    def test_uncertain_facts_are_not_direct_edits(self):
+        from resume_edits import applicant_achievement
+        for prefix in ("Don't update", 'Imagine I update', 'Maybe update'):
+            self.assertIsNone(applicant_achievement(prefix + ' my third bullet saying I led 50 people.'))
+        self.assertIsNone(applicant_achievement('Update the first bullet saying I might have saved 30%.'))
+
     def test_unsupported_skill_from_the_job_description_is_not_added(self):
         path, _ = tailored(self.tmp.name, SAMPLE)
         change = [{'old_text': 'Python, SQL, REST APIs, Git, Excel', 'new_text': 'Python, SQL, REST APIs, JavaScript, Git, Excel'}]
@@ -117,6 +138,11 @@ class FactualIntegrity(Fixture):
 
     def test_direct_edit_still_checks_destination(self):
         path, _ = tailored(self.tmp.name, SAMPLE)
+        with self.assertRaisesRegex(ValueError, 'position'):
+            self.edit(path, 'rewrite_bullet', dict(bullet_id=bullet_id(path, '- Collaborated'),
+                      text='Worked with the software team to test application features.'),
+                      'Rewrite my first experience bullet.')
+        self.assertIn('integrity_block', self.events)
         with self.assertRaisesRegex(ValueError, 'position'):
             self.edit(path, 'add_achievement', dict(destination=bullet_id(path, '- Collaborated'), achievement='Done.'),
                       'Add that I ran weekly demos to the first bullet.')

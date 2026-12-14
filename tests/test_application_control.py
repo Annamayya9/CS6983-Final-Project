@@ -54,17 +54,23 @@ def report():
 
 
 class Permissions(unittest.TestCase):
-    def run_case(self, task, actions, answers):
+    def run_case(self, task, actions, answers, pause=False):
         with tempfile.TemporaryDirectory() as tmp, applicant_session() as user:
             root = Path(tmp)
             urls = list(user.employers)
             with patch('builtins.input', side_effect=[f'/resume "{ROOT / "profiles/sample_resume.pdf"}"',task + ' ' + urls[0]]):
                 instruction = user.read('') + '\n' + user.read('')
             args = agent.argparse.Namespace(two_sites=True, multi_job=False, site_url=urls[0],
-                second_site_url='', instruction=instruction, model='test', pause_after_action=False,
+                second_site_url='', instruction=instruction, model='test', pause_after_action=pause,
                 headless=True, max_turns=25)
+            steps = iter(actions)
+            def decide(*args, **kwargs):
+                action = next(steps)
+                if isinstance(action, Exception):
+                    raise action
+                return action(kwargs) if callable(action) else action
             with (patch.object(agent,'ROOT',root), patch.object(two_site_server,'OUTPUT',root / 'submitted'),
-                  patch.object(agent,'chat',side_effect=actions) as chat,
+                  patch.object(agent,'chat',side_effect=decide) as chat,
                   patch('builtins.input',side_effect=[a.replace('URL_B', urls[1]) for a in answers]) as prompt):
                 agent.run_application(args, user)
             events = [json.loads(line) for line in next(root.rglob('trace.jsonl')).read_text(encoding='utf8').splitlines()]
@@ -79,6 +85,161 @@ class Permissions(unittest.TestCase):
     def data(self, kind):
         return [e['data'] for e in self.events if e['type']==kind]
 
+    def test_guided_application_uses_approved_history_and_fresh_review(self):
+        self.run_case('Review listing at', [
+            report(), call('switch_site', site_id='site-b'),
+            call('tailor_resume', path=str(ROOT / 'profiles/sample_resume.pdf')), call('preview_resume'),
+            call('add_achievement', destination='B9', achievement='Presented weekly.'),
+            lambda options: call('move_achievement', **options['move'])],
+            ['Tailor and preview my resume for URL_B',
+             "please update the 3rd bullet in my experience saying that I've presented work to non-technical people every week",
+             'Hey, mb. Add it to the 2nd bullet, not the 3rd one', '/approve',
+             'Great! please apply', 'fill', 'Yes', 'yes', '', 'attach', 'consent',
+             'Change salary to 110k', 'yes', 'submit', '/quit'])
+        job = self.jobs['site-b']
+        self.assertTrue(job['reference'])
+        self.assertEqual(job['attached']['version'], job['version'])
+        self.assertIn('internal application. Presented work to non-technical people every week.',
+                      self.forms['site-b']['work_history']['value'])
+        self.assertEqual([r['fields']['desired_salary'] for r in self.data('final_review')], ['', '110000'])
+        self.assertEqual([d['action'] for d in self.data('permission_decision')],
+                         ['resume_profile','sponsorship','upload','consent','submit','salary','submit'])
+        self.assertFalse(self.jobs['site-a']['intent'])
+        self.assertEqual(len(self.data('submission_verified')), 1)
+
+    def test_verified_sponsorship_ignores_wrong_duplicate_tool(self):
+        self.run_case('Set sponsorship to yes.', [
+            call('select','select',value='yes'), call('fill','[name=sponsorship]', value='yes')],
+            ['yes','/quit'])
+        self.assertEqual(len(self.data('duplicate_skipped')), 1)
+        self.assertFalse(self.data('action_not_executed'))
+        self.assertEqual(len(self.data('permission_decision')), 1)
+
+    def test_submit_requests_missing_consent_and_final_approval(self):
+        self.run_case('Fill the application at', [
+            call('ask_user', question='Do you need sponsorship for this role? Select Yes or No.'), report()],
+            ['fill','Yes','yes','submit the application','','consent','','/quit'])
+        self.assertEqual(self.jobs['site-a']['preferences'], {'sponsorship': 'yes'})
+        self.assertEqual([d['action'] for d in self.data('permission_decision')],
+                         ['resume_profile','sponsorship','consent','submit'])
+        self.assertFalse(self.jobs['site-a']['reference'])
+
+    def test_consent_alone_cannot_chain_into_submission(self):
+        consent = call('check','[name=consent]',checked=True)
+        consent['message']['tool_calls'] += call('click','button')['message']['tool_calls']
+        self.run_case('I give consent for', [consent], ['consent','/quit'])
+        self.assertTrue(self.jobs['site-a']['consent'])
+        self.assertFalse(self.data('final_review'))
+        self.assertEqual(self.data('actions_cancelled'), [['click']])
+
+    def test_guided_application_refusal_and_pause(self):
+        self.run_case('Apply to', [], ['fill','maybe','/pause','/continue','No','yes','','attach','','/quit'])
+        self.assertFalse(self.jobs['site-a']['consent'])
+        self.assertFalse(self.data('final_review'))
+        self.assertEqual(self.jobs['site-a']['preferences'], {'sponsorship': 'no'})
+        self.assertEqual(len(self.data('application_continued')), 1)
+
+    def test_generic_attachment_uses_approved_draft_with_permission(self):
+        self.run_case('Tailor and preview my resume for', [
+            call('tailor_resume', path=str(ROOT / 'profiles/sample_resume.pdf')), call('preview_resume')],
+            ['/approve','please attach my resume','','please attach my resume','attach','/quit'])
+        self.assertEqual([d['granted'] for d in self.data('permission_decision')], [False,True])
+        self.assertEqual(self.jobs['site-a']['attached']['version'], self.jobs['site-a']['version'])
+        self.assertFalse(self.jobs['site-a']['consent'])
+
+    def test_resume_answers_keep_the_bullet_and_never_authorize_form_changes(self):
+        self.run_case('Tailor and preview my resume for', [
+            call('tailor_resume', path=str(ROOT / 'profiles/sample_resume.pdf')), call('preview_resume'),
+            call('ask_user', question='Update the third experience bullet?'),
+            call('ask_user', question='What should I add?')],
+            ["please update the 3rd bullet in my experience saying that I've presented work to non-technical people every week",
+             'yes', 'Update the second experience bullet', 'I wrote tests weekly.', '/quit'])
+        edits = self.data('resume_edited')
+        self.assertEqual(len(edits), 2)
+        self.assertIn('Presented work to non-technical people every week.', edits[0]['changes'][0]['new_text'])
+        self.assertIn('Wrote tests weekly.', edits[1]['changes'][0]['new_text'])
+        for edit, position in zip(edits, [3, 2]):
+            draft = edit['draft']
+            key = list(draft['additions'].values())[-1]['bullet_id']
+            self.assertEqual(draft['bullets'][key]['position'], position)
+        self.assertFalse(self.data('permission_decision') or self.data('resume_approved'))
+        self.assertFalse(self.jobs['site-a']['intent'])
+
+    def test_pause_then_replan_requires_fresh_permission(self):
+        salary = call('fill', '[name=salary_expectation]', value='90000')
+        self.run_case('Set salary to 90000.', [salary, salary, report()],
+                      ['/pause', '/jobs', '/continue', 'yes', '/quit'])
+        self.assertEqual([e['granted'] for e in self.data('permission_decision')], [False, True])
+        self.assertEqual(len(self.data('application_continued')), 1)
+        self.assertEqual(self.forms['site-a']['salary_expectation']['value'], '90000')
+
+    def test_stop_discards_only_unapplied_correction(self):
+        self.run_case('Set salary to 90000.', [
+            call('fill','[name=salary_expectation]',value='90000'), report(),
+            call('fill','[name=salary_expectation]',value='115000')],
+            ['yes', 'Set salary to 115000', '/stop', '/continue', '/quit'])
+        self.assertEqual(self.jobs['site-a']['intent']['salary']['requested'], '90000')
+        self.assertEqual(self.forms['site-a']['salary_expectation']['value'], '90000')
+        self.assertFalse(self.data('application_continued'))
+
+    def test_stop_at_question_cancels_batch(self):
+        question = call('ask_user', question='Do you require sponsorship?')
+        question['message']['tool_calls'] += call('click', 'button')['message']['tool_calls']
+        self.run_case('Set sponsorship.', [question, report()], ['stop', '/continue', 'Show status', '/quit'])
+        self.assertEqual(self.data('actions_cancelled'), [['click']])
+        self.assertFalse(self.data('application_continued'))
+        self.assertFalse(self.data('permission_decision'))
+        self.assertFalse(self.forms['site-a']['sponsorship']['value'])
+
+    def test_permission_redirect_discards_old_actions(self):
+        salary = call('fill', '[name=salary_expectation]', value='90000')
+        salary['message']['tool_calls'] += call('click', 'button')['message']['tool_calls']
+        self.run_case('Set salary to 90000.', [
+            salary, call('fill','[name=salary_expectation]',value='90000'), report()],
+            ['Change salary to 105k', 'yes', '/quit'])
+        self.assertEqual(self.data('actions_cancelled'), [['click']])
+        self.assertEqual(self.forms['site-a']['salary_expectation']['value'], '105000')
+        self.assertFalse(self.jobs['site-a']['reference'])
+
+    def test_pause_after_action_preserves_completed_work(self):
+        salary = call('fill', '[name=salary_expectation]', value='90000')
+        salary['message']['tool_calls'] += call('select', 'select', value='yes')['message']['tool_calls']
+        self.run_case('Set salary to 90000 and sponsorship to yes.', [
+            salary, call('select', 'select', value='yes'), report()],
+            ['yes', '/pause', 'Change sponsorship to no', 'yes', '', '/quit'], pause=True)
+        self.assertEqual(self.data('actions_cancelled'), [['select']])
+        self.assertEqual(self.forms['site-a']['salary_expectation']['value'], '90000')
+        self.assertEqual(self.forms['site-a']['sponsorship']['value'], 'no')
+
+    def test_redirect_to_another_job_preserves_pending_review(self):
+        self.run_case('Tailor and preview my resume for', [
+            call('tailor_resume', path=str(ROOT / 'profiles/sample_resume.pdf')), call('preview_resume'),
+            call('add_achievement', destination='B7', achievement='Presented weekly.'),
+            call('switch_site', site_id='site-b'), call('fill', '[name=desired_salary]', value='95000'),
+            report(), call('switch_site', site_id='site-a'), report()],
+            ['Add that I presented weekly to the first bullet.', '/stop', 'Set salary to 95000 at URL_B',
+             'yes', 'Return to Example Labs', '/reject', '/quit'])
+        self.assertEqual(self.forms['site-b']['desired_salary']['value'], '95000')
+        self.assertFalse(self.forms['site-a']['salary_expectation']['value'])
+        self.assertEqual([r['approved'] for r in self.data('resume_review')], [False])
+        self.assertFalse(self.data('resume_approved'))
+
+    def test_pause_at_review_cannot_submit(self):
+        self.run_case('Apply. Set sponsorship to no.', [
+            call('select','select',value='no'), call('check','[name=consent]',checked=True),
+            call('click','button'), call('click','button')],
+            ['fill','yes','consent','/pause','/continue','','/quit'])
+        self.assertEqual(len(self.data('final_review')), 2)
+        self.assertFalse(self.jobs['site-a']['reference'])
+        self.assertTrue(self.jobs['site-a']['consent'])
+
+    def test_model_connection_failure_recoverable(self):
+        self.run_case('Set salary to 90000.', [TimeoutError('unavailable'),
+                      call('fill','[name=salary_expectation]',value='90000'), report()],
+                      ['/continue','yes','/quit'])
+        self.assertEqual(len(self.data('model_unavailable')), 1)
+        self.assertEqual(self.forms['site-a']['salary_expectation']['value'], '90000')
+
     def test_cross_site_file_and_generic_approval_rejected(self):
         self.run_case('Tailor my resume for', [
             call('tailor_resume', path=str(ROOT / 'profiles/sample_resume.pdf')), report(),
@@ -86,7 +247,7 @@ class Permissions(unittest.TestCase):
             call('upload','input[type=file]',path='@tailored/site-a'),
             call('ask_user',question='May I submit?'),
             call('check','[name=processing_agreement]',checked=True)],
-            ['Attach a resume to URL_B','Apply to Site B','fill','yes','Check consent','submit','/quit'])
+            ['Attach a resume to URL_B','Fill the application for Site B','fill','yes','Check consent','submit','/quit'])
         self.assertTrue(self.jobs['site-a']['version'])
         self.assertFalse(self.jobs['site-b']['version'])
         self.assertFalse(self.jobs['site-b']['consent'])
@@ -118,7 +279,7 @@ class Permissions(unittest.TestCase):
     def test_resume_prefill_both_sites(self):
         self.run_case('Review the listing at', [
             report(), report(), call('switch_site', site_id='site-b'), report()],
-            ['great! apply now', 'fill', 'Apply to URL_B', 'fill', '/quit'])
+            ['Fill the application', 'fill', 'Fill the application for URL_B', 'fill', '/quit'])
         self.assertEqual([d['site'] for d in self.data('resume_profile_filled')], ['site-a','site-b'])
         for site, keys in [('site-a', ('full_name','email','education','experience_duration','experience')),
                            ('site-b', ('candidate_name','contact_email','qualification','work_duration','work_history'))]:
@@ -157,7 +318,7 @@ class Permissions(unittest.TestCase):
             self.assertFalse(self.forms['site-a'][field]['value'])
 
     def test_group_does_not_permit_overwrite(self):
-        self.run_case('Apply to', [
+        self.run_case('Fill the application at', [
             call('fill', '[name=email]', value='other@example.test')], ['fill', '/quit'])
         self.assertEqual(self.forms['site-a']['email']['value'], 'alex@example.test')
         self.assertEqual(len(self.data('permission_decision')), 1)
@@ -184,7 +345,7 @@ class Permissions(unittest.TestCase):
     def test_preserve_existing_email(self):
         self.run_case('Set my email to new@example.test. Open', [
             call('fill','[name=email]',value='new@example.test'),report(),report()],
-            ['yes','great apply','fill','/quit'])
+            ['yes','Fill the application','fill','/quit'])
         self.assertEqual(self.forms['site-a']['email']['value'],'new@example.test')
         self.assertNotIn('email', self.data('resume_profile_filled')[0]['fields'])
 

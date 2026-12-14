@@ -102,13 +102,13 @@ class Review:
         except (ValueError, TypeError):
             return False
 
-    def send(self, page, click, selector):
+    def send(self, page, click, selector, interrupt):
         # Limit the grant to one matching POST, including changes made by a click handler.
         sent = False
 
         def authorize(route):
             nonlocal sent
-            if sent or not self.matches(route.request):
+            if sent or interrupt.requested or not self.matches(route.request):
                 route.fulfill(status=409, json={'error': 'The reviewed application has changed.'})
                 return
             sent = True
@@ -119,6 +119,8 @@ class Review:
             result = click(page, selector)
         finally:
             page.unroute('**/submit', authorize)
+        if not sent and interrupt.requested:
+            raise Blocked('Paused before sending. Nothing was submitted.')
         if not sent:
             raise Blocked('The application changed before sending. Nothing was submitted. Please review it again.')
         if (not isinstance(result, dict) or result.get('submission') != 'recorded'

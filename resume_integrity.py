@@ -639,7 +639,12 @@ class IntegritySession:
         def check(action, params, before_draft, after_draft, before_text, after_text):
             facts, issues, evidence = self.facts, [], []
             if action == 'rewrite_bullet':
+                from resume_edits import check_position
                 key = params['bullet_id']
+                try:
+                    check_position(request, before_draft, key)
+                except ValueError as exc:
+                    issues.append({'kind': 'position', 'message': str(exc)})
                 local = facts.bullet_block(int(key[1:])) if key[1:].isdigit() else ''
                 old = bullet_texts(before_draft).get(key, '')
                 new = bullet_texts(after_draft).get(key, '')
@@ -672,7 +677,7 @@ class IntegritySession:
                            if p not in preference_violations('\n'.join(facts.lines) or before_text, before_text, self.prefs(site))]
             if issues:
                 unsupported = {tuple(i['claim']) for i in issues if i['kind'] == 'unsupported'}
-                if unsupported and action != 'add_achievement':
+                if unsupported and action != 'add_achievement' and not any(i['kind'] == 'position' for i in issues):
                     self.last_blocked[site] = unsupported
                 self.emit('integrity_block', {'site': site, 'action': action, 'params': params, 'issues': issues})
                 if action == 'add_achievement' and unsupported and len(issues) == 1:
@@ -893,6 +898,9 @@ def ollama_reworder(model, url='http://127.0.0.1:11434/api/chat'):
 
 
 def blocked_message(issues):
+    for issue in issues:
+        if issue['kind'] == 'position':
+            return issue['message']
     unsupported = [i['message'] for i in issues if i['kind'] == 'unsupported']
     parts = []
     if unsupported:
@@ -907,27 +915,67 @@ def blocked_message(issues):
 
 
 def review_table_html(rows, status, gaps=()):
-    head = f'<p><strong>Approval:</strong> {html.escape(status)}</p>'
+    """Summarize the review without repeating every line of a moved section."""
+    summary, details, moved = [], [], []
+    edits = skipped = 0
     if gaps:
-        head += ('<p><strong>No evidence in your résumé for:</strong> ' + html.escape(', '.join(gaps)) +
-                 '. I have not added these. If you do have this experience, tell me what you did and I can add it.</p>')
-    if not rows:
-        return head
-    cells = ''.join('<tr>' + ''.join(f'<td>{html.escape(str(r[k]))}</td>' for k in ('original', 'proposed', 'reason', 'evidence', 'status')) + '</tr>'
-                    for r in rows)
-    return (head + '<table class="review"><thead><tr><th>Original</th><th>Proposed</th><th>Reason</th>'
-            '<th>Evidence</th><th>Status</th></tr></thead><tbody>' + cells + '</tbody></table>')
+        details.append('<p><strong>No evidence in your résumé for:</strong> ' + html.escape(', '.join(gaps)) +
+                       '. You can describe relevant experience in chat.</p>')
+    for row in rows:
+        original, proposed, reason, evidence, verdict = (
+            html.escape(row[key]) for key in ('original', 'proposed', 'reason', 'evidence', 'status'))
+        rejected = verdict.startswith('Not applied')
+        if rejected:
+            skipped += 1
+        elif original == proposed and verdict == 'Supported':
+            moved.append((reason, evidence))
+            continue
+        elif reason == 'Skills the job asks for listed first':
+            summary.append('Prioritized relevant skills')
+        else:
+            edits += 1
+        label = 'Suggestion' if rejected else 'Updated'
+        details.append(f'<section><strong>{reason}</strong><div>Original · {original}</div>'
+                       f'<div>{label} · {proposed}</div><small>{verdict} · {evidence}</small></section>')
+    if moved:
+        summary.insert(0, 'Reordered content for this role')
+        groups = {}
+        for reason, evidence in moved:
+            groups.setdefault(reason, []).append(evidence.removeprefix('Your résumé, line '))
+        for reason, lines in groups.items():
+            source = 'line' if len(lines) == 1 else 'lines'
+            details.append(f'<section><strong>{reason}</strong><small>Supported · Your résumé, '
+                           f'{source} {", ".join(lines)}</small></section>')
+    if edits:
+        summary.append('1 edit' if edits == 1 else f'{edits} edits')
+    if skipped:
+        summary.append('1 suggestion skipped' if skipped == 1 else f'{skipped} suggestions skipped')
+    description = ' · '.join(summary) or 'No changes to review'
+    head = (f'<div class="overview"><strong>{description}</strong>'
+            f'<span>{html.escape(status)}</span></div>')
+    if details:
+        head += '<details><summary>View detailed changes</summary>' + ''.join(details) + '</details>'
+    return head
 
 
-REVIEW_STYLE = ('table.review{width:100%;border-collapse:collapse;font-size:14px}'
-                'table.review td,table.review th{border-bottom:1px solid #d5dde5;padding:6px;text-align:left;vertical-align:top}')
+REVIEW_STYLE = """
+.integrity { border-top:3px solid #14756e; padding-block:14px }
+.integrity .overview { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:6px 16px }
+.integrity span { background:#edf2f6; border-radius:6px; padding:3px 9px; font-size:14px }
+.integrity summary { cursor:pointer; color:#075c94; font-weight:bold; margin-top:6px; width:fit-content }
+.integrity section { margin-top:12px; padding-top:12px; border-top:1px solid #d5dde5 }
+.integrity section div { margin-top:5px; white-space:pre-wrap }
+.integrity small { display:block; color:#465b6e; font-size:14px; margin-top:4px }
+"""
 
 
 def add_review_panel(page, review_html):
-    """Show the review table above the draft. Screen only: the PDF was already written."""
+    """Replace the basic edit preview with the full review after PDF export."""
     page.evaluate("""([html, css]) => {
       const style = document.createElement('style'); style.textContent = css + '@media print{aside.integrity{display:none}}';
       document.head.appendChild(style);
       const aside = document.createElement('aside'); aside.className = 'integrity'; aside.innerHTML = html;
-      document.querySelector('main').before(aside);
+      const edits = document.querySelector('aside.draft-edits');
+      if (edits) edits.replaceWith(aside);
+      else document.querySelector('main').before(aside);
     }""", [review_html, REVIEW_STYLE])

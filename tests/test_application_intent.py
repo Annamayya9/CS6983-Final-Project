@@ -20,6 +20,11 @@ class IntentTests(unittest.TestCase):
         self.assertEqual(a.intent, {})
         self.assertEqual(b.intent['salary'], dict(requested='110000', verified='90000', source='user_correction'))
 
+    def test_salary_with_employer_url(self):
+        self.control.start(self.user, 'site-b', 'Set salary to 90000 for http://localhost:1/')
+        self.assertEqual(self.control.memory.target, 'site-a')
+        self.assertEqual(self.control.values, {'salary': '90000'})
+
     def test_unknown_blank_and_ambiguous(self):
         for text in ('Set salary', 'Salary 90k or 100k', 'Do not set salary to 90k', 'Salary 90k and salary 100k'):
             self.assertEqual(instructions(text)[1], {})
@@ -35,6 +40,24 @@ class IntentTests(unittest.TestCase):
         self.assertIsNone(self.control.pending)
         self.assertIsNone(question_field('What is your email and salary?'))
         self.assertIsNone(question_field('Can you work without sponsorship?'))
+
+    def test_resume_answer_cannot_grant_form_or_approval_authority(self):
+        request = "please update the 3rd bullet in my experience saying that I've presented work to non-technical people every week"
+        self.control.start(self.user, 'site-b', request)
+        for question in ('Would you like to update this bullet?', 'Do you need sponsorship?'):
+            self.control.asking(self.user, 'site-b', question)
+            self.assertIsNone(self.control.response(self.user, 'site-b', question, 'yes'))
+            self.assertEqual(self.control.memory.request, request)
+            self.assertIsNone(self.control.pending)
+            self.assertFalse(self.control.memory.jobs['site-b'].intent)
+            self.assertFalse(self.control.integrity('site-b').versions.approved)
+        self.control.asking(self.user, 'site-b', question)
+        with self.assertRaisesRegex(Blocked, 'Draft unchanged'):
+            self.control.response(self.user, 'site-b', question, 'no')
+        self.control.start(self.user, 'site-b', 'Update my third bullet')
+        self.control.asking(self.user, 'site-b', 'Add a 30% sales increase?')
+        with self.assertRaisesRegex(Blocked, 'Draft unchanged'):
+            self.control.response(self.user, 'site-b', 'Add a 30% sales increase?', 'yes')
 
     def test_unrelated_changes_fail_verification(self):
         self.control.start(self.user, 'site-a', 'Set salary to 90000')
