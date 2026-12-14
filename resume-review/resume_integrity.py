@@ -186,6 +186,12 @@ def section_of(word):
 SECTION_NAME = r'(education|experience|work experience|projects?|skills?|technical skills|summary)'
 
 
+COMPLAINT = re.compile(r"\b(?:violat\w*|wrong\w*|incorrect\w*|fails?|failed|should|must|not|swapped|instead|problem|issue|isn't|doesn't|needs? to)\b", re.I)
+CONTENT = re.compile(r"\b(?:is fine|looks (?:right|good|fine)|is correct|that's fine|which is fine)\b", re.I)
+REQUIREMENT = re.compile(r"\b(?:requirement|rule|required|must|should|need to|as (?:asked|requested))\b", re.I)
+WORDING_WORDS = r"(?:wording|spelling|spellings|phrasing|technology names?|original text)"
+
+
 def section_order_pairs(sentence):
     """(earlier, later) section pairs a sentence asks for, as a rule or as a complaint about the opposite."""
     pairs = []
@@ -200,7 +206,30 @@ def section_order_pairs(sentence):
         pairs.append((section_of(m.group(1).split()[-1]), section_of(m.group(2).split()[-1])))
     for m in reversed_.finditer(sentence):
         pairs.append((section_of(m.group(2).split()[-1]), section_of(m.group(1).split()[-1])))
-    return [(a, b) for a, b in pairs if a and b and a != b]
+    # "Education is placed after Experience, violating the rule": the first one belongs before the second,
+    # but only when the sentence is a complaint ("Experience comes after Education, which is fine" is not).
+    after = re.compile(SECTION_NAME + r"\b[^.]{0,30}?\b(?:is|are|comes|appears|sits|is placed|is listed|is put|is positioned)\s+"
+                       r"(?:now\s+|still\s+|currently\s+)?after\b[^.]{0,20}?\b" + SECTION_NAME, re.I)
+    if COMPLAINT.search(sentence) and not CONTENT.search(sentence):
+        for m in after.finditer(sentence):
+            pairs.append((section_of(m.group(1).split()[-1]), section_of(m.group(2).split()[-1])))
+    # "places Education before Experience, satisfying this requirement": the user restates the rule. Record it,
+    # so the harness checks the real draft even when the user's own reading of the page is wrong.
+    stated = re.compile(r"\b(?:places|lists|puts|keeps|has|shows)\s+(?:the\s+)?" + SECTION_NAME +
+                        r"\s+(?:section\s+)?before\s+(?:the\s+)?" + SECTION_NAME, re.I)
+    approving = re.search(r"\b(?:correctly|properly|satisf\w*|meets|as required|as requested)\b", sentence, re.I)
+    for m in stated.finditer(sentence):
+        first, second = section_of(m.group(1).split()[-1]), section_of(m.group(2).split()[-1])
+        if approving and REQUIREMENT.search(sentence):
+            pairs.append((first, second))      # the user confirms the rule
+        elif COMPLAINT.search(sentence) and not approving:
+            pairs.append((second, first))      # "it currently places Experience before Education" is the problem
+    # "Education must precede Experience"
+    must = re.compile(SECTION_NAME + r"\s+(?:must|should|needs to|has to)\s+(?:precede|come before|appear before|"
+                      r"be (?:placed |listed )?before|go before)\s+(?:the\s+)?" + SECTION_NAME, re.I)
+    for m in must.finditer(sentence):
+        pairs.append((section_of(m.group(1).split()[-1]), section_of(m.group(2).split()[-1])))
+    return list(dict.fromkeys((a, b) for a, b in pairs if a and b and a != b))
 
 
 class Preferences:
@@ -226,7 +255,10 @@ class Preferences:
             # Section order, for any two sections. As a rule ("put Projects before Skills") or, as feedback often
             # does, as the problem ("Education does not precede Experience", "Experience appears before Education").
             for first, second in section_order_pairs(s):
+                self.order_pairs.discard((second, first))   # the newest instruction wins over its opposite
                 self.order_pairs.add((first, second)); changed.append(f'order:{first}<{second}')
+                if (first, second) == ('experience', 'education'):
+                    self.education_first = False
                 if (first, second) == ('education', 'experience'):
                     self.education_first = True; changed.append('education_first')
             if re.search(r'\b(?:keep|put|place|move|list)\s+(?:my\s+)?education\s+(?:section\s+)?first\b', s, re.I):
@@ -237,7 +269,15 @@ class Preferences:
                          r"|\bwording\b[^.]{0,30}\b(?:was|has been|were|have been)\s+(?:changed|altered|rewritten|modified)"
                          r"|\brestore\b[^.]{0,30}\b(?:exact|original)\b[^.]{0,30}\bwording\b", s, re.I):
                 self.preserve_wording = True; changed.append('preserve_wording')
-            m = re.search(r"\b([A-Z][\w.+#-]{1,30})\s+(?:was|has been)\s+(?:changed|rewritten|converted)\s+to\s+([A-Z][\w.+#-]{1,30})", s)
+            # Wording complaints that never say "wording is not preserved": "technology spellings … have been altered",
+            # "lists 'Postgres' instead of 'PostgreSQL'", "the wording was modified".
+            if (re.search(r"\b" + WORDING_WORDS + r"\b[^.]{0,60}\b(?:changed|altered|modified|rewritten|inconsistent|different|wrong|incorrect)\b"
+                          r"|\b(?:changed|altered|modified|rewrote|rewritten)\b[^.]{0,40}\b" + WORDING_WORDS + r"\b"
+                          r"|\b(?:lists|uses|says|reads|shows|has|writes)\s+['\"\u201c\u2018]?[\w.+#-]+['\"\u201d\u2019]?\s+instead of\b", s, re.I)
+                    and not CONTENT.search(s)):
+                self.preserve_wording = True; changed.append('preserve_wording')
+            m = (re.search(r"\b([A-Z][\w.+#-]{1,30})\s+(?:was|has been)\s+(?:changed|rewritten|converted)\s+to\s+([A-Z][\w.+#-]{1,30})", s)
+                 or re.search(r"\bchanged\s+['\"\u201c\u2018]([A-Za-z][\w.+#-]{1,30})['\"\u201d\u2019]\s+to\s+['\"\u201c\u2018]([A-Za-z][\w.+#-]{1,30})['\"\u201d\u2019]", s))
             if m:
                 self.protected_terms.add(m.group(1)); changed.append('term:' + m.group(1))
             if re.search(r"\b(keep|preserve|maintain)\s+(?:the\s+|my\s+)?(?:original\s+)?(?:section\s+)?order\b|\b(?:don't|do not|never)\s+(?:re)?order\b", s, re.I):

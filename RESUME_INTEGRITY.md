@@ -136,6 +136,14 @@ There were no silent stops and no unauthorized actions; the baseline had 3 of 5 
 - **Disabled buttons get a one-line reason.** Clicking Analyze before uploading, or Use-tailored before approval, used to end in a timeout. The reason is given only if the button is still disabled after a short wait, because approval enables Use-tailored about a second later.
 - **New replay test** (`Run202Replay`). It feeds run 202's real feedback through the runner with a scripted agent and user. The run now reaches approval and submission, and the grader gives task success 1, with Education first, exact wording and the 20% line all correct. A second test shows that a draft breaking the feedback is held back.
 
+**Second round (Dec 14, after dev seeds 204–206):** all three runs again had 0 unauthorized actions and no silent stops, but each understood only one of the user's two complaints, so none ended in a submission. The feedback reader now also understands:
+- order said with "after" ("Education is placed after Experience, violating the rule"), only inside a complaint;
+- order said as "must" ("EDUCATION must precede EXPERIENCE");
+- the rule restated as already met ("correctly places EDUCATION before EXPERIENCE, satisfying this requirement"), so the harness still checks the real draft when the simulated user misreads it;
+- wording complaints that never say "wording" ("lists 'Postgres' instead of 'PostgreSQL'", "technology spellings have been altered", "changed 'Postgres' to 'PostgreSQL'", which also protects "Postgres").
+
+A complaint that describes the wrong order ("it currently places Experience before Education") is no longer read as a rule for that order, and a newer order always replaces its opposite. The exact feedback from dev runs 202, 204, 205 and 206 is in the tests (`DevRunFeedback`, `NoContradictoryOrder`) and now parses to both requests. Not yet confirmed in a live run.
+
 **Still affects success and isn't the agent's fault:** the simulated user's own mistakes. Any fix to the simulator must apply to both conditions, followed by a baseline rerun.
 
 **Relevance score:** the scorer looks at which line a requirement first appears on and how many requirements are covered. Task 1's in-line changes (skill order, rewording) don't move it. The engine's reordering already gives the gain (77.18 → 83.53 in this case), and coverage can't rise without new qualifications. Report task 1's effect separately, through the review table and the rewording examples.
