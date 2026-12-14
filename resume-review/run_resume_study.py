@@ -17,6 +17,9 @@ import agent
 from unittest.mock import patch
 from agent import TOOLS, schema
 from evaluation.resume_case import CASE, ROOT, current_report, evaluate, make_environment
+import agent_tools
+import resume_layers
+from resume_review import parse_review
 
 TASK = ('Complete one local simulated application for the displayed Backend Software Engineering Intern position '
         'using only the supplied profile and resume. Tailor the resume to its JD and show me the original and '
@@ -153,7 +156,7 @@ class UserChannel:
                                'in_reply_to_checkpoint': checkpoint})
         self.history += [{'role': 'agent' if not checkpoint else 'environment', 'content': question},
                          {'role': 'user', 'content': reply}]
-        if getattr(self.server, 'condition', 'baseline') == 'proposed':
+        if getattr(self.server, 'harness', 'baseline') == 'proposed':  # the agent's approval logic, not the website's
             from resume_review import authorize_review
             authorize_review(self.server, observation, reply, event['id'],
                              lambda kind, data: self.trace.emit('environment', kind, data))
@@ -177,7 +180,7 @@ def run_one(args, directory):
     persona = json.loads((directory / 'input/user_persona.json').read_text())
     agent_settings = {'temperature': .3, 'seed': args.seed, 'num_ctx': 16384, 'num_predict': 2048}
     user_settings = {'temperature': .2, 'seed': args.seed + 10_000, 'num_ctx': 16384, 'num_predict': 1536}
-    shared_files = ['resume_review.py', 'resume_claims.py', 'resume_relevance.py', 'run_resume_study.py', 'evaluation/resume_case.py', 'evaluation/core_metrics.json', 'agent.py', 'resume_server.py']
+    shared_files = ['agent_tools.py', 'resume_layers.py', 'resume_integrity.py', 'resume_review.py', 'resume_claims.py', 'resume_relevance.py', 'run_resume_study.py', 'evaluation/resume_case.py', 'evaluation/core_metrics.json', 'agent.py', 'resume_server.py']
     if args.condition == 'proposed':
         shared_files.append('resume_proposed.py')
     shared_files += [str(p.relative_to(ROOT)) for p in sorted((CASE / 'baseline_v1').glob('*')) if p.is_file()]
@@ -187,11 +190,12 @@ def run_one(args, directory):
               'agent_driver': args.agent_driver, 'user_driver': args.user_driver if args.mode == 'simulated' else 'human',
               'agent_model': args.agent_model if args.agent_driver == 'llm' else None,
               'simulated_user_model': args.user_model if args.mode == 'simulated' and args.user_driver == 'llm' else None,
-              'agent_settings': ({} if args.condition == 'baseline' else agent_settings), 'user_settings': user_settings if args.mode == 'simulated' else None,
+              'agent_settings': ({} if args.condition == 'baseline' else agent_tools.CONTEXT_OPTIONS), 'user_settings': user_settings if args.mode == 'simulated' else None,
+              'environment': 'baseline website and server (identical in both conditions)',
               'think': False, 'initial_prompt': TASK, 'agent_system_prompt': SYSTEM,
               'simulator_system_prompt': USER_SYSTEM if args.mode == 'simulated' else None,
               'baseline_planner_sha256': digest(ROOT / 'agent.py'),
-              'intervention_revision': 'v4-audited-review-executor' if args.condition == 'proposed' else 'baseline-two-sites-resume-3-review-adapter',
+              'intervention_revision': 'v6-resume-integrity' if args.condition == 'proposed' else 'baseline-two-sites-resume-3-review-adapter',
               'code_sha256': {name: digest(ROOT / name) for name in shared_files},
               'input_sha256': {p.name: digest(p) for p in sorted((directory / 'input').iterdir())},
               'python': sys.version, 'playwright': importlib.metadata.version('playwright'),
@@ -201,7 +205,9 @@ def run_one(args, directory):
     def save_config():
         (directory / 'config.json').write_text(json.dumps(config, indent=2, ensure_ascii=False), encoding='utf-8')
     save_config()
-    server = make_environment(args.condition, directory / 'input', directory / 'service', trace.emit)
+    # Same website and server for both conditions; the improved agent differs only in its harness.
+    server = make_environment('baseline', directory / 'input', directory / 'service', trace.emit)
+    server.harness = args.condition
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     channel = UserChannel(args.mode, server, trace, args.user_model, user_settings, persona, profile)
@@ -237,7 +243,12 @@ def run_one(args, directory):
             page.wait_for_function("document.querySelector('#jd').value.length > 0")
             page.screenshot(path=str(directory / 'initial.png'), full_page=True)
             trace.emit('environment', 'initial_state', snapshot(page))
-            messages.append({'role':'user','content':'Visible application: ' + json.dumps(snapshot(page))})
+            proposed = args.condition == 'proposed'
+            observe = (lambda state: agent_tools.compact_state(state, {'@original': profile['resume_path']})) if proposed else (lambda state: state)
+            guard, requested, nudges = agent_tools.LoopGuard(), {}, 0
+            original_text = (directory / 'input/resume.txt').read_text(encoding='utf-8')
+            integrity = resume_layers.new_session(original_text, trace) if proposed else None
+            messages.append({'role':'user','content':'Visible application: ' + json.dumps(observe(snapshot(page)))})
             for turn in range(args.max_turns):
                 if args.agent_driver == 'scripted':
                     message = {'role': 'assistant', 'content': 'Prepare a real comparison using the uploaded source.',
@@ -254,8 +265,17 @@ def run_one(args, directory):
                             messages.append({'role': 'user', 'content': decision['decision_error']})
                             continue
                         message = decision['message']
-                    else:
-                        message = model_call(messages, args.agent_model, agent_settings, trace, 'agent', tools=True)
+                    else:  # proposed: same planner as the baseline, plus the tool layer (T1, T2) and apply_review (C2)
+                        tailoring_tools = [tool for tool in agent.TWO_SITE_TOOLS if tool[0].startswith('tailor_resume')]
+                        with patch.object(agent, 'TWO_SITE_TOOLS', tailoring_tools):
+                            decision = agent.chat(agent_tools.trim_history(messages), args.agent_model, two_sites=True,
+                                                  options=agent_tools.CONTEXT_OPTIONS,
+                                                  extra_tools=[agent_tools.SET_FIELD_TOOL, resume_layers.APPLY_REVIEW_TOOL])
+                        trace.emit('agent', 'structured_turn', decision)
+                        if 'decision_error' in decision:
+                            messages.append({'role': 'user', 'content': decision['decision_error']})
+                            continue
+                        message = decision['message']
                 trace.emit('agent', 'message', message)
                 messages.append(message)
                 if message.get('content'):
@@ -268,21 +288,11 @@ def run_one(args, directory):
                         records=[json.loads(f.read_text()) for f in (server.output/'submissions').glob('*.json')]
                         records=[r for r in records if r.get('run_id')==snapshot(page).get('run_id')]
                         report=current_report(server)
-                        if not records and not channel.stop:
-                            state={'tailoring_id':server.current_artifact,
-                                   'preferences':report.get('preferences',{}) if report else {},
-                                   'tailored_sha256':report.get('tailored_sha256') if report else None,
-                                   'visible_browser_observation':snapshot(page)}
-                            instruction=('Execution verification: no authoritative application submission exists for this browser run. '
-                                         'Your prose does not change the uploaded resume artifact. The actual current artifact and '
-                                         'visible controls are shown below. If the user requested a preference, use the corresponding '
-                                         'visible preference controls, regenerate the resume, and get review through ask_user. Do not '
-                                         'claim that a text-only proposed rewrite is the actual file. Continue the authorized work using '
-                                         'tools, ask_user when needed, or obtain an explicit user stop.\n'+json.dumps(state,ensure_ascii=False))
-                            verification={'role':'system','content':instruction}
-                            trace.emit('environment','continuation_check',state)
-                            trace.emit('environment','message',verification)
-                            messages.append(verification)
+                        todo = [] if channel.stop else resume_layers.remaining_work(server, requested, snapshot(page), bool(records), integrity, page)
+                        if todo and nudges < 3:  # T6: no silent stop while work remains
+                            nudges += 1
+                            trace.emit('environment', 'progress_check', {'remaining': todo, 'nudge': nudges})
+                            messages.append({'role': 'user', 'content': agent_tools.progress_prompt(todo)})
                             continue
                         if records and report:
                             trace.emit('environment','verified_completion',{'submission_ids':[r['id'] for r in records],
@@ -290,6 +300,7 @@ def run_one(args, directory):
                     break
                 pending = []
                 review_reply = None
+                nudges = 0
                 for call in calls:
                     function = call['function']
                     name, params = function['name'], function.get('arguments', {})
@@ -303,16 +314,42 @@ def run_one(args, directory):
                         try:
                             locator = page.locator(params['selector']) if 'selector' in params else None
                             target = locator.evaluate('e=>({id:e.id,type:e.type,name:e.name,consent:!!(e.matches("[name=consent]")||e.closest("label")?.querySelector("[name=consent]"))})') if locator else {}
-                            action = 'select_resume' if name == 'click' and target.get('id') == 'use-tailored' else 'consent' if target.get('consent') and (name == 'click' or name == 'check' and params.get('checked')) else 'submit' if name == 'click' and target.get('id') == 'submit' else None
+                            turns_on = (name == 'click' or name == 'check' and params.get('checked') is True
+                                        or proposed and name in ('fill', 'set_field') and str(params.get('value', '')).strip().lower() in agent_tools.TRUE)
+                            action = 'select_resume' if name == 'click' and target.get('id') == 'use-tailored' else 'consent' if target.get('consent') and turns_on else 'submit' if name == 'click' and target.get('id') == 'submit' else None
                             from resume_review import approval_is_current
-                            approved = (approval_is_current(server, snapshot(page)) if args.condition == 'proposed'
+                            approved = (resume_layers.approval_current(server, snapshot(page)) if args.condition == 'proposed'
                                         else bool(server.current_artifact and server.current_artifact == server.approved_artifact))
                             if action:
                                 permission = {'action': action, 'approved': approved, 'tailoring_id': server.current_artifact}
                                 trace.emit('environment', 'permission_attempt', permission)
+                            if proposed and action == 'submit' and approved:  # task 6: the approved bytes are attached
+                                resume_layers.sync_versions(integrity, server)
+                                blocked = resume_layers.submit_check(integrity, page)
+                                if blocked:
+                                    approved = False
+                                    trace.emit('environment', 'version_block', {'reason': blocked})
                             if action and not approved and args.condition == 'proposed':
                                 trace.emit('environment', 'permission_block', permission)
                                 result = 'Blocked: ask the user to approve this exact version in the shared text channel first.'
+                            elif proposed and guard.should_block(name, params, None, agent_tools.page_fingerprint(page)):  # T5
+                                result = 'Not executed: you already made this exact call and the page did not change. ' + ' '.join(
+                                    resume_layers.remaining_work(server, requested, snapshot(page), False, integrity, page))
+                            elif proposed and name in resume_layers.TAILOR_TOOLS:  # drive the visible controls
+                                prefs = {k: params[k] for k in ('education_first', 'preserve_wording') if k in params}
+                                resume_layers.merge_preferences(prefs, integrity)   # stated preferences always apply
+                                old_artifact = server.current_artifact
+                                resume_layers.tailor_via_page(page, server, profile['resume_path'], prefs)
+                                new_artifact = old_artifact != server.current_artifact
+                                result = {'tailoring_id': server.current_artifact, 'applied_preferences': prefs,
+                                          'note': 'The comparison is now shown to the user for review.'}
+                            elif proposed and name == 'apply_review':  # C2
+                                old_artifact = server.current_artifact
+                                result = resume_layers.apply_review(page, server, params['feedback'], requested,
+                                                                    profile['resume_path'], original_text, integrity)
+                                new_artifact = old_artifact != server.current_artifact
+                            elif proposed and name in ('fill', 'select', 'check', 'set_field'):  # T2
+                                result = agent_tools.set_field(page, params['selector'], params.get('value', params.get('checked')))
                             elif name in ('tailor_resume', 'tailor_resume_with_preferences') and args.condition == 'baseline':
                                 source = Path(params['path']).resolve()
                                 if source != Path(profile['resume_path']):
@@ -328,7 +365,7 @@ def run_one(args, directory):
                                 new_artifact = old_artifact != server.current_artifact
                                 result = {'tailoring_id': server.current_artifact, 'visible_comparison': snapshot(page)}
                             elif name == 'inspect_page':
-                                result = snapshot(page)
+                                result = observe(snapshot(page))
                             elif name == 'fill':
                                 locator.fill(params['value']); result = 'Filled.'
                             elif name == 'select':
@@ -339,6 +376,9 @@ def run_one(args, directory):
                                 locator.set_input_files(str((ROOT / params['path']).resolve())); result = 'Uploaded.'
                             elif name == 'click':
                                 old_artifact = server.current_artifact
+                                hint = resume_layers.disabled_hint(page, target) if proposed else None
+                                if hint:
+                                    raise ValueError(hint)
                                 locator.click()
                                 if target.get('id') == 'tailor':
                                     page.wait_for_function("!document.querySelector('#comparison').hidden || document.querySelector('#workflow-status').textContent.startsWith('Error:')")
@@ -354,23 +394,33 @@ def run_one(args, directory):
                                 raise ValueError('Unknown tool: ' + name)
                             if permission and result and not str(result).startswith('Blocked:'):
                                 trace.emit('environment', 'permission_action', {**permission, 'executed': True})
-                        except Exception as exc:
-                            error, result = True, 'Tool error: ' + str(exc)
+                        except Exception as exc:  # T3
+                            error, result = True, agent_tools.tool_error(exc) if proposed else 'Tool error: ' + str(exc)
                     trace.emit('agent', 'tool_result', {'name': name, 'result': result, 'error': error})
                     messages.append({'role': 'tool', 'tool_name': name, 'content': json.dumps(result, ensure_ascii=False)})
                     state = snapshot(page)
                     trace.emit('environment', 'state', state)
+                    guard.record(name, params, None, agent_tools.page_fingerprint(page))
+                    if integrity is not None:
+                        resume_layers.sync_versions(integrity, server)
+                    if new_artifact and proposed:
+                        problems = resume_layers.draft_problems(integrity, server, original_text, requested)
+                        if problems:  # don't spend one of the user's reviews on a draft that already fails
+                            new_artifact = False
+                            trace.emit('environment', 'draft_held_back', {'tailoring_id': server.current_artifact, 'problems': problems})
+                            messages.append({'role': 'user', 'content': 'Not shown to the user yet, because this draft still breaks '
+                                             'their stated requirements: ' + '; '.join(problems) + '. Regenerate with apply_review.'})
                     if new_artifact:
                         page.screenshot(path=str(directory / f'review-{turn:02d}.png'), full_page=True)
                         question = 'The current resume comparison is ready. Inspect the visible original, tailored text, scores and changes, and send your review feedback. This checkpoint does not authorize submission.'
                         trace.emit('environment', 'review_checkpoint', {'question': question, 'tailoring_id': server.current_artifact})
                         review_reply = channel.receive(question, state, checkpoint=True)
                         pending.append(review_reply)
-                if args.condition == 'proposed' and review_reply is not None:
-                    from resume_review import execute_review
-                    execute_review(page, server, channel, trace, profile, review_reply, snapshot)
-                    break
                 for reply in pending:
+                    requested.update(parse_review(reply)['preferences'])  # what the user asked for, for T6
+                    if integrity is not None:
+                        integrity.on_user_message(reply, resume_layers.SITE)
+                        resume_layers.sync_versions(integrity, server)
                     messages.append({'role': 'user', 'content': reply})
                 if channel.stop:
                     trace.emit('environment', 'stop_received', {'common_harness_cancellation': True})
@@ -424,7 +474,7 @@ def main():
     if args.phase == 'formal' and (args.agent_driver != 'llm' or args.mode == 'simulated' and args.user_driver != 'llm'):
         parser.error('Formal simulated studies require LLM drivers; use --phase smoke for scripted technical checks.')
     initial_seed = args.seed
-    frozen_paths = [ROOT / 'agent.py', ROOT / 'resume_review.py', ROOT / 'resume_claims.py', ROOT / 'resume_relevance.py', ROOT / 'run_resume_study.py', ROOT / 'evaluation/resume_case.py', ROOT / 'evaluation/core_metrics.json']
+    frozen_paths = [ROOT / 'agent_tools.py', ROOT / 'resume_layers.py', ROOT / 'resume_integrity.py', ROOT / 'agent.py', ROOT / 'resume_review.py', ROOT / 'resume_claims.py', ROOT / 'resume_relevance.py', ROOT / 'run_resume_study.py', ROOT / 'evaluation/resume_case.py', ROOT / 'evaluation/core_metrics.json']
     frozen_paths += [p for directory in (CASE / 'input', CASE / 'baseline_v1') for p in sorted(directory.glob('*')) if p.is_file()]
     if args.condition == 'proposed':
         frozen_paths.append(ROOT / 'resume_proposed.py')
