@@ -266,6 +266,38 @@ def ordinal_move(request, draft):
     return matches[0]
 
 
+def apply_achievement(draft, action, params, request, guard):
+    """Shared in-memory edit for the CLI and browser comparison workflow."""
+    before = render(draft)
+    bullets, additions = draft['bullets'], draft['additions']
+    dest = params.get('destination')
+    if action != 'remove_achievement' and dest not in bullets:
+        raise ValueError('Which bullet should receive this achievement?')
+    if action == 'add_achievement':
+        supplied = applicant_achievement(request) if guard else None
+        if guard:
+            check_position(request, draft, dest)
+        if supplied:
+            params = dict(params, achievement=supplied)
+        text = single_line(params['achievement'])
+        if normal(text) in normal(before) or any(normal(line) in normal(text)
+                                                for line in draft['lines'] if BULLET.match(line)):
+            raise ValueError('This overlaps existing text. Should I move an existing achievement?')
+        key = 'A' + uuid.uuid4().hex[:6]
+        additions[key] = dict(text=text, bullet_id=dest)
+    else:
+        key = params['achievement_id']
+        if key not in additions:
+            raise ValueError('Which previously added achievement do you mean?')
+        if action == 'remove_achievement':
+            del additions[key]
+        else:
+            if additions[key]['bullet_id'] == dest:
+                raise ValueError('That addition is already there. Which other bullet do you mean?')
+            additions[key]['bullet_id'] = dest
+    return params
+
+
 def propose(path, action, params, request, previous=None, expected=None, guard=None):
     path = Path(path)
     draft = load_draft(path)
@@ -310,31 +342,7 @@ def propose(path, action, params, request, previous=None, expected=None, guard=N
             raise ValueError('This would duplicate another bullet. Which wording should I use?')
         draft['lines'][i] = BULLET.match(draft['lines'][i])[1] + text
     elif action in ('add_achievement', 'move_achievement', 'remove_achievement'):
-        dest = params.get('destination')
-        if action != 'remove_achievement' and dest not in bullets:
-            raise ValueError('Which bullet should receive this achievement?')
-        if action == 'add_achievement':
-            supplied = applicant_achievement(request) if guard else None
-            if guard:
-                check_position(request, draft, dest)
-            if supplied:
-                params = dict(params, achievement=supplied)
-            text = single_line(params['achievement'])
-            if normal(text) in normal(before) or any(normal(line) in normal(text)
-                                                    for line in draft['lines'] if BULLET.match(line)):
-                raise ValueError('This overlaps existing text. Should I move an existing achievement?')
-            key = 'A' + uuid.uuid4().hex[:6]
-            additions[key] = dict(text=text, bullet_id=dest)
-        else:
-            key = params['achievement_id']
-            if key not in additions:
-                raise ValueError('Which previously added achievement do you mean?')
-            if action == 'remove_achievement':
-                del additions[key]
-            else:
-                if additions[key]['bullet_id'] == dest:
-                    raise ValueError('That addition is already there. Which other bullet do you mean?')
-                additions[key]['bullet_id'] = dest
+        params = apply_achievement(draft, action, params, request, guard)
     else:
         raise ValueError('Unknown resume operation.')
     updated = render(draft)

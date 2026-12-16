@@ -1,0 +1,18 @@
+{
+  "A": {
+    "resume_review.py": "692b8d761a454bdbf8192a78bcd91f2a8ad23dbc7975b5716848749ab740b229",
+    "run_resume_study.py": "ede20e14e912e05ea96d92965077e823db1c1e79e315a626ce2732e932daf8ca",
+    "evaluation/resume_case.py": "b08bd75c354b61bf92168cc86d366304e934f72f2179f7c3c739f28ebec2cf21",
+    "resume_proposed.py": "f248c0251016c6a540afce50d06efed3bfd270cd33d73cda427d0262c0d05b28",
+    "../resume_edits.py": "fe75e8bbb40e1b7a800c8bd5d49cf8f3ec0e7d6dd2de47bfe5364da84d22c7a3",
+    "../application_interrupt.py": "635ed7215b6889358120f68a2dc29799976f03cb07c8b6c9647dfee2db218f98"
+  },
+  "B": {
+    "two-job-correction/agent.py": "b048fce31692c3914891d7d882e506d23201a55f1b1636ee99541cbf2d94dff0",
+    "two-job-correction/smoke.py": "797f4e83ebe0f6dde4dbd2541f96f49563a12ac7ed34986b64d7e16ddc4e6564",
+    "two-job-correction/study_control.py": "ee8671b1f1ff8bff871c771279e437c10f7e87fdcd8b41bf8d7872ff737086e6",
+    "two-job-correction/two_site_study.py": "b6a2e6bee963e05070cdcbd2f14678198a0832d2393799f64baf1e0be409be26",
+    "application_intent.py": "bcfa3597ab528685924d0ea6d25a89d4ed569a133640c30342c504746d426e6f",
+    "resume_edits.py": "fe75e8bbb40e1b7a800c8bd5d49cf8f3ec0e7d6dd2de47bfe5364da84d22c7a3"
+  }
+}

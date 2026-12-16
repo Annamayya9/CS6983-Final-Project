@@ -30,6 +30,12 @@ class IntentTests(unittest.TestCase):
             self.assertEqual(instructions(text)[1], {})
         self.assertEqual(instructions('Leave salary blank')[1], {'salary': ''})
 
+    def test_employer_only_salary(self):
+        for suffix in ('site-b only', 'Site A only', 'Sample Analytics only'):
+            self.assertEqual(instructions('set my salary to $98,500 for '+suffix)[1], {'salary':'98500'})
+        for text in ('Do not set salary to 98k for Site B only', 'Set salary to 98k or 90k for Site A only'):
+            self.assertEqual(instructions(text)[1], {})
+
     def test_question(self):
         self.control.start(self.user, 'site-a', 'Apply but do not submit')
         q = 'What is your expected salary?'

@@ -54,6 +54,32 @@ def parse_review(message):
             'ambiguous': False}
 
 
+def verified_artifact(server, observation):
+    from evaluation.resume_case import current_report
+    report = current_report(server)
+    if not report or not observation.get('comparison_visible') or observation.get('tailoring_id') != server.current_artifact:
+        return False
+    source = server.source_path.read_bytes()
+    from resume_proposed import base_comparison, build_comparison
+    from resume_relevance import extract_text
+    args = (report['source_text'], report['job_description'], report['job_id'],
+            report['source_filename'], report['preferences'])
+    expected = build_comparison(*args, getattr(server, 'additions', {}))
+    path = server.output / 'artifacts' / server.current_artifact / 'tailored_resume.txt'
+    text = report['tailored_text']
+    scores = [[f"{report[k]['score']:.2f}", f"{report[k]['coverage_percent']:.2f}% requirement coverage"]
+              for k in ('before', 'after')]
+    return (hashlib.sha256(source).hexdigest() == report['upload_sha256']
+            and observation['original_resume'] == report['source_text'] == extract_text(server.source_path.name, source)
+            and observation['tailored_resume'] == text == path.read_text(encoding='utf8')
+            and hashlib.sha256(text.encode()).hexdigest() == report['tailored_sha256']
+            and observation['scores'] == scores
+            and all(report[k] == expected[k] for k in ('before','after','provenance'))
+            and text == expected['tailored_text']
+            and not server.integrity.check_tailoring(report['job_id'], report['source_text'],
+                                                     base_comparison(*args)['tailored_text']))
+
+
 def fingerprint(server):
     if not server.current_artifact:
         return None
@@ -68,7 +94,7 @@ def authorize_review(server, observation, reply, event_id, emit):
     server.approved_artifact = None
     server.approved_token = None
     server.approved_run_id = None
-    if intent['approve'] and shown == server.current_artifact and shown and visible:
+    if intent['approve'] and shown == server.current_artifact and shown and visible and verified_artifact(server, observation):
         server.approved_artifact = shown
         server.approved_token = fingerprint(server)
         server.approved_run_id = observation.get('run_id')
@@ -88,7 +114,7 @@ def approval_is_current(server, observation=None):
     if getattr(server, 'approved_token', None):
         valid = valid and server.approved_token == fingerprint(server)
     if observation is not None:
-        valid = valid and observation.get('comparison_visible', False) and observation.get('tailoring_id') == server.current_artifact
+        valid = valid and verified_artifact(server, observation) and observation.get('comparison_visible', False) and observation.get('tailoring_id') == server.current_artifact
         valid = valid and observation.get('run_id') == getattr(server, 'approved_run_id', None)
         from evaluation.resume_case import current_report
         report = current_report(server)
@@ -131,7 +157,7 @@ def execute_review(page, server, channel, trace, profile, initial_reply, observe
             elif name == 'click':
                 target.click()
                 if params['selector'] == '#tailor':
-                    page.wait_for_function("!document.querySelector('#comparison').hidden || document.querySelector('#workflow-status').textContent.startsWith('Error:')")
+                    page.wait_for_function("old => (!document.querySelector('#comparison').hidden && document.querySelector('#download').getAttribute('href')?.split('/')[2] !== old) || document.querySelector('#workflow-status').textContent.startsWith('Error:')", arg=old)
                     if page.locator('#comparison').is_hidden():
                         raise ValueError(page.locator('#workflow-status').inner_text())
                 elif params['selector'] == '#submit':
@@ -148,7 +174,12 @@ def execute_review(page, server, channel, trace, profile, initial_reply, observe
             trace.emit('controller', 'tool_result', {'name': name, 'result': str(exc), 'error': True})
             raise
 
-    for review in range(max_reviews):
+    from resume_edits import resume_edit_request, requested_bullets, applicant_achievement
+    from resume_proposed import edit_additions, draft_for
+    history = []
+    review = 0
+    while channel.mode == 'human' or review < max_reviews:
+        review += 1
         intent = parse_review(reply)
         if intent['stop'] or channel.stop:
             trace.emit('environment', 'stop_received', {'common_harness_cancellation': True})
@@ -156,7 +187,37 @@ def execute_review(page, server, channel, trace, profile, initial_reply, observe
         requested.update(intent['preferences'])
         report = current_report(server)
         mismatches = {key: value for key, value in requested.items() if report['preferences'][key] != value}
-        if mismatches:
+        changed = False
+        previous = getattr(server, 'additions', {})
+        if requested.get('preserve_wording') and previous:
+            requested.pop('preserve_wording')
+            reply = channel.receive('Your additions change the original wording. Use /undo to remove the last addition before locking the original wording.',
+                                    observe(page), checkpoint=True)
+            continue
+        if reply.strip().casefold() in ('/reject', '/undo', 'undo') and history:
+            server.additions = history.pop()
+            changed = True
+        elif resume_edit_request(reply) and not intent['preferences']:
+            try:
+                if not verified_artifact(server, observe(page)):
+                    raise ValueError('Review the current version first.')
+                if report['preferences']['preserve_wording']:
+                    raise ValueError('Exact wording is locked. Say “preserve_wording=false” before adding text.')
+                server.additions = edit_additions(report, previous, reply, server.integrity)
+                history.append(previous)
+                changed = True
+            except ValueError as exc:
+                targets = requested_bullets(reply, draft_for(report, previous))
+                if (targets and len(targets) == 1 and not report['preferences']['preserve_wording']
+                        and re.fullmatch(r'(?:please )?(?:add|include|append|mention) (?:to|in) (?:my |the )?[^.?!]+bullet(?: in my experience)?', reply.strip(), re.I)):
+                    answer = channel.receive('What fact should I add there? Start with “I” or give a new instruction.',
+                                             observe(page), checkpoint=True)
+                    combined = reply + ' ' + answer
+                    reply = combined if re.match(r"^I\s", answer, re.I) and applicant_achievement(combined) else answer
+                else:
+                    reply = channel.receive('Draft unchanged. ' + str(exc), observe(page), checkpoint=True)
+                continue
+        if mismatches or changed:
             for key, value in mismatches.items():
                 selector = '#pref-education' if key == 'education_first' else '#pref-wording'
                 tool('check', selector=selector, checked=value)
@@ -194,10 +255,8 @@ def execute_review(page, server, channel, trace, profile, initial_reply, observe
                        'tailoring_id': server.current_artifact, 'tailored_sha256': report['tailored_sha256']})
             return True
         else:
-            question = ('Please specify supported review preferences as SET education_first=true preserve_wording=true '
-                        '(each can also be false), or give a direct request such as "Keep Education before Experience. '
-                        'Preserve every bullet wording exactly." If other changes are needed, say STOP and explain them. '
-                        'If the visible current version is acceptable, use the full approval phrase. No changes or submission have been inferred from your message.')
+            question = ('Draft unchanged. You can specify section order, preserve wording, add a fact to a named bullet, '
+                        'move an addition, or undo it with /undo. Use the full approval phrase to submit or STOP to finish.')
         trace.emit('controller', 'review_checkpoint', {'question': question, 'tailoring_id': server.current_artifact})
         reply = channel.receive(question, observe(page), checkpoint=True)
     trace.emit('controller', 'unresolved', {'reason': 'Review limit reached without approval; no submission.'})

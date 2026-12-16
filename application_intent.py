@@ -80,8 +80,8 @@ def instructions(text):
         match = matches[0]
         key = KEYS[match[0].lower()]
         before, after = clause[:match.start()].strip().lower(), clause[match.end():].strip()
-        employer = r'(?:on|for|at) (?:the )?(?:(?:first|second|1st|2nd|this) (?:application|job|site)|site [ab]|job [ab]|example labs|sample analytics)\b'
-        after = re.sub(r'^' + employer + r'\s*|\s+' + employer + '$', '', after, flags=re.I)
+        employer = r'(?:on|for|at|in) (?:the )?(?:(?:first|second|1st|2nd|this) (?:application|job|site)|(?:site|job)[ -]?[ab]|example labs|sample analytics)\b'
+        after = re.sub(r'^' + employer + r'\s*|\s+' + employer + r'(?:\s+only)?$', '', after, flags=re.I)
         if key == 'sponsorship' and before in ('i need', 'i require', 'i will need', 'i will require') and not after.rstrip('.!'):
             value = 'yes'
         elif before.startswith(('clear', 'please clear')) and not after.rstrip('.!'):

@@ -49,7 +49,7 @@ class StudyHandler(OriginalHandler):
                 else:
                     from resume_proposed import build_comparison
                     report = build_comparison(source, data['job_description'], data['job_id'], data['filename'],
-                                              data.get('preferences', {}))
+                                              data.get('preferences', {}), getattr(self.server, 'additions', {}))
                 report['upload_sha256'] = BASELINE.sha256(raw)
                 artifact = uuid.uuid4().hex
                 directory = self.server.output / 'artifacts' / artifact
