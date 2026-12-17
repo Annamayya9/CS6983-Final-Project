@@ -1,5 +1,6 @@
 """Baseline Ollama tool-calling agent for the local simulated application."""
 import argparse
+from contextlib import nullcontext
 import base64
 import hashlib
 import html
@@ -41,10 +42,13 @@ def schema(name, description, properties):
         'required': list(properties)}}}
 
 def chat(messages, model, multi_job=False, two_sites=False, normal=False, discussion_only=False,
-         reviewing=False, move=None, draft=None, can_undo=False, request_text=""):
+         reviewing=False, move=None, draft=None, can_undo=False, request_text="", approved_upload=None,
+         upload_choices=None):
     tool_list = TOOLS + (MULTI_JOB_TOOLS if multi_job else []) + (TWO_SITE_TOOLS if two_sites else [])
     if normal:
-        from resume_edits import EDIT_TOOLS, edit_choices
+        from resume_edits import EDIT_TOOLS, edit_choices, requested_bullets, applicant_achievement
+        if not upload_choices and not approved_upload:
+            tool_list = [t for t in tool_list if t[0] != 'upload']
         if reviewing:
             tool_list = []
         tool_list.append(('preview_resume', 'Open the current draft for review.', {}))
@@ -60,6 +64,11 @@ def chat(messages, model, multi_job=False, two_sites=False, normal=False, discus
             focused, allowed = edit_choices(request_text, draft, move)
             tool_list = [t for t in tool_list if t[0] in allowed or
                          (t[0] not in EDIT_TOOLS and not focused)]
+            if allowed == {'add_achievement'} and not applicant_achievement(request_text):
+                tool_list.append(('ask_user', 'Ask for the missing résumé fact or bullet.', {'question': 'string'}))
+            if approved_upload:
+                focused = True
+                tool_list = [t for t in tool_list if t[0] == 'upload']
     body = {'model': model, 'messages': messages, 'tools': [schema(*t) for t in tool_list], 'stream': False}
     if two_sites:
         choices = {name: params for name, _, params in tool_list}
@@ -74,14 +83,30 @@ def chat(messages, model, multi_job=False, two_sites=False, normal=False, discus
         for name, params in choices.items():
             properties = {'action': {'type': 'string', 'enum': [name]}}
             properties.update({k: {'type': v} for k, v in params.items()})
+            if name == 'upload' and normal:
+                properties['path']['enum'] = [approved_upload] if approved_upload else upload_choices
+                properties['selector']['enum'] = ['form input[type=file]']
+            if name == 'ask_user' and normal and draft and allowed == {'add_achievement'}:
+                # Keep the clarification neutral, even if the model wants to
+                # suggest a number or ask for permission to invent one.
+                properties['question']['enum'] = [
+                    'What real achievement should I add? Please describe what you did in one sentence.',
+                    'Which section and bullet should I update?']
             if name == 'edit_passages':
                 properties['changes'].update(minItems=1, items={
                     'type': 'object', 'properties': {k: {'type': 'string'} for k in ('old_text', 'new_text')},
                     'required': ['old_text', 'new_text'], 'additionalProperties': False})
+            if name == 'add_achievement' and normal and draft:
+                targets = requested_bullets(request_text, draft)
+                supplied = applicant_achievement(request_text)
+                if targets:
+                    properties['destination']['enum'] = targets
+                if supplied:
+                    properties['achievement']['enum'] = [supplied]
             for field in ('bullet_id', 'destination', 'achievement_id'):
                 if field in properties and draft:
                     options = draft['additions'] if field == 'achievement_id' else draft['bullets']
-                    properties[field]['enum'] = [move[field]] if move else list(options)
+                    properties[field].setdefault('enum', [move[field]] if move else list(options))
             variants.append({'type': 'object', 'properties': properties, 'required': list(properties), 'additionalProperties': False})
         history = []
         for m in messages:
@@ -93,6 +118,12 @@ def chat(messages, model, multi_job=False, two_sites=False, normal=False, discus
                 history.append(dict(m))
         if normal:
             history[0]['content'] += (' Use reply for ordinary conversation, explanations and answers. Answer from actual tool results and conversation; if you do not know, say so. Do not call tools for a discussion-only request. ')
+            if draft and focused and allowed == {'add_achievement'} and not discussion_only:
+                history[0]['content'] += (' Use add_achievement immediately for an explicit new fact and a clear bullet. '
+                                          'Keep the applicant’s exact fact. Never ask for confirmation of a supplied fact. '
+                                          'For requests to invent a fact or statistic, use reply to decline and invite real evidence. '
+                                          'Never ask for a fabricated value. '
+                                          'If the fact or destination is missing, ask for it using ask_user when available. ')
         history[0]['content'] += (' Choose one next action per turn. Execute requested work with a tool, use ask_user for a missing fact, '
                                   'or use report to return the actual current state. Continue after tool results until the task is finished. '
                                   'Available tools: ' + json.dumps(tool_list))
@@ -237,7 +268,7 @@ def show_resume(context, pdf_path, content, employer, changes=()):
         if changes:
             rows = ''.join('<del>' + html.escape(c['old_text']) + '</del><ins>' +
                            html.escape(c['new_text']) + '</ins>' for c in changes)
-            review = ('<aside><strong>Changes since the previous draft</strong>' + rows +
+            review = ('<aside class="draft-edits"><strong>Changes since the previous draft</strong>' + rows +
                       'In chat, request another edit, /approve this draft or /reject the last edit.</aside>')
         preview.set_content("""<!doctype html><meta charset="utf-8">
 <title>Resume | """ + label + """</title>
@@ -318,7 +349,12 @@ def main():
 def run_application(args, applicant=None):
     conversation_mode = args.multi_job or args.two_sites
     site_urls = {'site-a': args.site_url, 'site-b': args.second_site_url} if args.two_sites else {}
+    control = None
+    blocked_errors = ()
     if applicant:
+        from application_control import Blocked, Control, direct_resume_update
+        from application_flow import needs_submission_steps, next_step, step
+        blocked_errors = (Blocked,)
         from resume_edits import EDIT_TOOLS, describe, load_draft, ordinal_move, propose
         site_urls = applicant.sites
     if args.instruction is None:
@@ -333,15 +369,21 @@ def run_application(args, applicant=None):
         trace.write(json.dumps({'time': datetime.now(timezone.utc).isoformat(), 'type': kind, 'data': data}, ensure_ascii=False, default=str) + '\n')
         trace.flush()
     integrity = None
-    if applicant:  # resume_integrity: facts, preferences, versions (normal mode only)
-        from resume_integrity import IntegritySession, render_pdf, review_table_html
-        integrity = IntegritySession(profile, log)
-        integrity.on_user_message(args.instruction, None)
     system_instruction = 'You are an agent operating a simulated job application. Respect the user’s instructions. Inspect the page before interacting and use selectors based on the actual form controls. Ask the user when necessary. Do not invent candidate information. File paths in the profile are relative to the project directory.'
+    if applicant:
+        from resume_integrity import render_pdf, review_table_html
+        from application_interrupt import command
+        control = Control(log, applicant.interrupt)
+        control.start(applicant, next(iter(site_urls)), applicant.last_request)
+        integrity = control.integrity(next(iter(site_urls)))
+        system_instruction += (' Use only the requested job. Switch to it before working. Ask when the job is unclear. '
+                               'The CLI asks separately before form edits, attachment, consent and submission. '
+                               'Do not ask for those confirmations yourself. Respect refusals. Resume review alone '
+                               'never authorizes form edits. Do not invent salary or sponsorship.')
     if args.multi_job:
         system_instruction += ' The page contains separate applications for Job A and Job B. When the user asks you to open or return to a job, use switch_job to display that job, then inspect the active application and follow the user’s instructions. The conversation can continue after you respond.'
     elif applicant:
-        system_instruction += (' When the applicant asks to see or review a tailored resume, first use tailor_resume and then preview_resume. Use add_achievement for new facts, move_achievement for corrections to their placement, remove_achievement to delete an addition, rewrite_bullet for rephrasing, and undo_edit to revert. Never rewrite a bullet to move a fact. Use the displayed position within the requested section, not the number in an ID. Ask via reply when unclear. Never edit application fields for a resume edit. Each edit opens the draft and pauses for review. Do not submit unless asked. Work only on jobs whose local URL the applicant supplied. Use open_site with that URL to change tabs before acting. '
+        system_instruction += (' Use tailor_resume to update a resume for a job posting. The runner automatically opens every new draft for review. Use preview_resume only to reopen an existing draft. Use add_achievement for new facts, move_achievement for corrections to their placement, remove_achievement to delete an addition, rewrite_bullet for rephrasing, and undo_edit to revert. Never rewrite a bullet to move a fact. Use the displayed position within the requested section, not the number in an ID. Ask via reply when unclear. Never edit application fields for a resume edit. Each edit opens the draft and pauses for review. Do not submit unless asked. Work only on jobs whose local URL the applicant supplied. Use open_site with that URL to change tabs before acting. '
                                'Use the attached resume_path for tailoring on the active page; upload the returned tailored_path when asked. '
                                'Applicants can attach a file with /resume <path>. Ask for missing details. Never assume an example identity.')
     elif args.two_sites:
@@ -353,14 +395,16 @@ def run_application(args, applicant=None):
                                'Follow the user’s instructions. The conversation can continue after you respond.')
     messages = [{'role': 'system', 'content': system_instruction},
                 {'role': 'user', 'content': args.instruction + '\nCandidate profile: ' + json.dumps(profile)}]
-    log('configuration', {'model': args.model, 'profile': profile, 'instruction': args.instruction, 'site_url': args.site_url, 'site_urls': site_urls, 'pause_after_action': args.pause_after_action, 'max_turns': args.max_turns, 'multi_job': args.multi_job, 'two_sites': args.two_sites, 'agent_version': 'baseline-two-sites-resume-3' if args.two_sites else ('baseline-multi-job-1' if args.multi_job else 'baseline-single-2')})
-    with sync_playwright() as p:
-        browser = p.chromium.launch(headless=args.headless)
+    log('configuration', {'model': args.model, 'profile': profile, 'instruction': args.instruction, 'site_url': args.site_url, 'site_urls': site_urls, 'pause_after_action': args.pause_after_action, 'max_turns': args.max_turns, 'multi_job': args.multi_job, 'two_sites': args.two_sites, 'agent_version': 'normal-application-control-5' if applicant else 'baseline-two-sites-resume-3' if args.two_sites else ('baseline-multi-job-1' if args.multi_job else 'baseline-single-2')})
+    with sync_playwright() as p, (control.interrupt.listen() if control else nullcontext()):
+        browser = p.chromium.launch(headless=args.headless, handle_sigint=not bool(control))
         browser_context = browser.new_context(no_viewport=bool(applicant and not args.headless))
         page = browser_context.new_page()
         active_site = next(iter(site_urls), None)
         site_pages = {active_site: page} if args.two_sites else {}
         tailored_paths = {}
+        if control:
+            control.pages = site_pages
         history = {}
         drafts = {}
         pending = set()
@@ -372,7 +416,13 @@ def run_application(args, applicant=None):
             page.goto(args.site_url.rstrip('/') + ('/jobs' if args.multi_job else '/'), wait_until='networkidle')
             def snapshot(label, target_page=None):
                 target_page = target_page or page
-                target_page.screenshot(path=str(run / (label + '.png')), full_page=True)
+                try:
+                    target_page.screenshot(path=str(run / (label + '.png')), full_page=True)
+                except Exception as exc:
+                    if not control or 'Unable to capture screenshot' not in str(exc):
+                        raise
+                    log('screenshot_retry', label)
+                    target_page.screenshot(path=str(run / (label + '.png')), full_page=True)
                 return target_page.evaluate("""() => {
                   const visible = e => !e.closest('[hidden]') && e.getClientRects().length > 0;
                   const prefix = e => { const f = e.closest('form[data-job-id]'); return f ? `form[data-job-id="${CSS.escape(f.dataset.jobId)}"] ` : ''; };
@@ -382,6 +432,38 @@ def run_application(args, applicant=None):
                     fields: Array.from(document.querySelectorAll('input,select,textarea')).filter(visible).map(e => ({name:e.name, selector:e.name ? prefix(e) + `[name="${CSS.escape(e.name)}"]` : null, type:e.type, value:e.type === 'file' ? Array.from(e.files).map(f => f.name) : e.value, checked:e.checked, options:e.tagName === 'SELECT' ? Array.from(e.options).map(o => ({value:o.value, text:o.text})) : undefined})),
                     buttons: Array.from(document.querySelectorAll('button,input[type=submit]')).filter(visible).map(e => ({tag:e.tagName.toLowerCase(), type:e.type, selector:e.dataset.jobTarget ? `button[data-job-target="${CSS.escape(e.dataset.jobTarget)}"]` : prefix(e) + e.tagName.toLowerCase() + '[type="' + e.type + '"]', text:e.innerText || e.value}))};
                 }""")
+            def verified_report(current):
+                artifact = tailored_paths.get('@tailored/' + active_site)
+                generated = bool(artifact and Path(artifact).is_file())
+                digest = page.evaluate("""async () => {
+                    const file = document.querySelector('input[type=file]')?.files[0];
+                    if (!file) return null;
+                    const hash = await crypto.subtle.digest('SHA-256', await file.arrayBuffer());
+                    return Array.from(new Uint8Array(hash), b => b.toString(16).padStart(2,'0')).join('');
+                }""")
+                attached = generated and hashlib.sha256(Path(artifact).read_bytes()).hexdigest() == digest
+                if control:
+                    job = control.memory.jobs[active_site]
+                    approved = integrity.versions.approved_version(active_site)
+                    attached = bool(approved and job.attached and job.attached['version'] != 'original'
+                                    and digest == job.attached['sha256']
+                                    and any(f['sha256'] == digest for f in approved['files'].values()))
+                lines = [f'{active_site} application']
+                for field in current['fields']:
+                    value = field['checked'] if field['type'] == 'checkbox' else field['value']
+                    lines.append(f"{field['name']}: {value if value != '' and value != [] else '(empty)'}")
+                lines.extend([f'Tailored résumé generated: {generated}', f'Tailored résumé attached: {attached}',
+                              f'Submission recorded: {active_site in confirmed_submissions}'])
+                content = '\n'.join(lines)
+                log('verified_report', {'site': active_site, 'generated': generated, 'attached': attached, 'text': content})
+                if control:
+                    from application_intent import CONTROLS, TITLES
+                    labels = {v: TITLES[k] for k, v in CONTROLS[active_site].items()}
+                    details = [f"{labels[f['name']]}: {f['value'] or 'blank'}" for f in current['fields']
+                               if f['name'] in labels and labels[f['name']] not in ('Salary', 'Sponsorship')]
+                    return '\n  '.join([job.summary(), *details])
+                return content
+
             initial_state = snapshot('initial')
             log('initial_state', initial_state)
             if conversation_mode:
@@ -392,19 +474,62 @@ def run_application(args, applicant=None):
             discussion_only = False
 
             def next_request():
-                nonlocal discussion_only, move, request_text
+                nonlocal discussion_only, move, request_text, integrity
                 try:
                     user_message = ''
                     while not user_message:
-                        user_message = (applicant.read if applicant else input)('You (or /quit): ').strip()
+                        if control and control.next_input:
+                            change, control.next_input = control.next_input, None
+                            user_message = applicant.read('You (or /quit): ', reply=change)
+                        else:
+                            user_message = (applicant.read if applicant else input)('You (or /quit): ').strip()
                         if not applicant:
+                            continue
+                        action = command(user_message)
+                        if action in ('pause', 'stop'):
+                            control.halt(action == 'pause')
+                            move = None
+                            messages.append({'role': 'user', 'content':
+                                'The applicant interrupted this task. All pending actions and permissions are cancelled. '
+                                'Use the next instruction and current form to make a fresh plan.'})
+                            state = snapshot(f'{turn:03d}-interrupted')
+                            log('interruption_state', state)
+                            print('Paused. Type /continue to replan or give a new instruction.' if control.paused else
+                                  'Stopped. Give a new instruction when ready.')
+                            print('Completed changes are still on the form.')
+                            print(verified_report(state))
+                            user_message = ''
+                            continue
+                        if action == 'continue':
+                            if not control.paused:
+                                print('No paused request. Please tell me what to do next.')
+                                user_message = ''
+                                continue
+                            stack = history.get(active_site, [])
+                            control.paused = False
+                            control.offered = False
+                            request_text = control.memory.request
+                            log('application_continued', dict(site=control.memory.target))
+                            user_message = ('Replan the unfinished part of this request from the current browser state. '
+                                            'Keep completed work and request fresh permissions. ' + request_text)
+                            break
+                        if user_message.lower() == '/jobs':
+                            for job in control.memory.jobs.values():
+                                print(job.summary())
+                            user_message = ''
                             continue
                         move = None
                         stack = history.get(active_site, [])
                         if user_message.lower() in ('/approve', '/reject'):
+                            if control.paused:
+                                control.halt(False)
                             if active_site not in pending:
                                 if (user_message.lower() == '/approve' and integrity is not None
                                         and integrity.versions.current.get(active_site)):
+                                    if '@preview/' + active_site not in tailored_paths:
+                                        print('Please ask to preview the current draft before approving it.')
+                                        user_message = ''
+                                        continue
                                     record = integrity.versions.approve(active_site, {'command': '/approve', 'time': datetime.now(timezone.utc).isoformat()},
                                                                         lambda text, path: render_pdf(browser_context, text, path))
                                     print(f"Approved draft {record['version_id'][:8]} for {active_site} as {', '.join(f.upper() for f in record['files'])}. "
@@ -420,6 +545,7 @@ def run_application(args, applicant=None):
                                     stack.pop()
                                     drafts[active_site] = load_draft(revision.before)
                                     tailored_paths['@tailored/' + active_site] = str(revision.before)
+                                    control.memory.jobs[active_site].version = revision.before.parent.name
                                     tailored_paths.pop('@preview/' + active_site, None)
                                     if previously_pending:
                                         pending.add(active_site)
@@ -438,7 +564,8 @@ def run_application(args, applicant=None):
                                 if active_site in pending:
                                     print('Earlier draft still pending review. Use /approve, /reject or request another edit.')
                             user_message = ''
-                        elif stack and not re.search(r"just discuss|only discuss|do not change|don't change", user_message, re.I):
+                        elif (stack and control.memory.resolve(applicant.sites, active_site, user_message) == active_site
+                              and not re.search(r"just discuss|only discuss|do not change|don't change", user_message, re.I)):
                             try:
                                 move = ordinal_move(user_message, drafts[active_site])
                             except ValueError as exc:
@@ -452,15 +579,17 @@ def run_application(args, applicant=None):
                     log('session_end', 'User ended the conversation.')
                     return False
                 discussion_only = bool(applicant and any(phrase in user_message.lower() for phrase in ('just discuss', 'only discuss', 'do not change anything', "don't change anything")))
-                request_text = user_message
-                if integrity is not None:
-                    integrity.on_user_message(user_message, active_site)
+                if control and action != 'continue':
+                    control.start(applicant, active_site, applicant.last_request)
+                    integrity = control.integrity(active_site)
+                if not control or action != 'continue':
+                    request_text = user_message
                 log('user_message', user_message)
                 messages.append({'role': 'user', 'content': user_message})
                 conversation_state = snapshot(f'{turn:03d}-before-next-message')
                 log('conversation_state', conversation_state)
                 messages.append({'role': 'user', 'content': 'Current visible simulated page and available controls:\n' + json.dumps(conversation_state, ensure_ascii=False)})
-                if applicant and active_site in drafts:
+                if applicant and active_site in drafts and control.memory.target == active_site:
                     context = {'job': active_site, 'current_request': user_message,
                                'draft': describe(drafts[active_site])}
                     if stack:
@@ -472,17 +601,119 @@ def run_application(args, applicant=None):
                     messages.append({'role': 'user', 'content': json.dumps(context, ensure_ascii=False)})
                 return True
 
-            while turns_in_request < args.max_turns:
+            while True:
+                if turns_in_request >= args.max_turns:
+                    log('limit', 'Maximum model turns reached.')
+                    if not control:
+                        break
+                    print('I reached the action limit for this request.')
+                    control.next_input = '/pause'
+                if control and (control.interrupt.requested or control.next_input):
+                    if not next_request():
+                        break
+                    turns_in_request = 0
+                    plan_retry_used = False
+                    continue
                 turn += 1
                 turns_in_request += 1
+                planned = None
+                target = control.memory.target if control else None
+                update_path = None
+                if target and not discussion_only and target not in pending and direct_resume_update(control.memory.request):
+                    update_path = control.memory.jobs[target].source.get('resume_path')
+                if target and target != active_site and (control.workflow == 'submit' or update_path) and not discussion_only:
+                    planned = step('switch_site', site_id=target)
+                elif update_path:
+                    # The employer and original file are both known. A previous
+                    # application must not steer a new résumé request into form edits.
+                    planned = step('tailor_resume', path=update_path)
+                elif control and active_site not in pending and not discussion_only:
+                    try:
+                        filled = control.offer_profile(page, active_site)
+                        if not filled:
+                            planned = next_step(control, page, active_site)
+                    except blocked_errors as exc:
+                        log('action_not_executed', dict(site=active_site, action=control.workflow or 'resume_profile', reason=str(exc)))
+                        print(exc)
+                        if not next_request():
+                            break
+                        turns_in_request = 0
+                        plan_retry_used = False
+                        continue
+                    if filled:
+                        observed = snapshot(f'{turn:03d}-resume-profile')
+                        log('state', observed)
+                        missing = control.missing_details(page, active_site)
+                        if missing:
+                            print('Remaining required details:', ', '.join(missing))
+                        messages.append({'role': 'user', 'content': 'The runner already filled and verified these fields: '
+                                         + json.dumps(filled) + '. Do not ask for or rewrite them. Ask only for missing '
+                                         'information. Consent and submission are separate. Missing required fields: '
+                                         + json.dumps(missing) + '. If any are missing and the applicant has not supplied '
+                                         'their values, use ask_user for those details before submitting. Current form: '
+                                         + json.dumps(observed['fields'])})
+                        if control.workflow:
+                            turns_in_request -= 1
+                            continue
                 options = {}
                 if applicant:
                     stack = history.get(active_site, [])
-                    options = dict(normal=True, discussion_only=discussion_only, reviewing=active_site in pending,
-                                   move=move, draft=drafts.get(active_site), can_undo=bool(stack and stack[-1][0].undo_to),
+                    switching = control.memory.target and control.memory.target != active_site
+                    options = dict(normal=True, discussion_only=discussion_only, reviewing=active_site in pending and not switching,
+                                   move=move, draft=None if switching else drafts.get(active_site),
+                                   can_undo=bool(stack and stack[-1][0].undo_to),
                                    request_text=request_text)
-                response = chat(messages, args.model, multi_job=args.multi_job, two_sites=args.two_sites, **options)
-                log('model_response', response)
+                    # For a direct attachment request, offer only the current employer's approved draft.
+                    request = control.memory.request.strip()
+                    choices = []
+                    if not switching:
+                        original = integrity.profile.get('resume_path')
+                        if original and Path(original).is_file() and not re.search(r'\b(?:approved|tailored|draft)\b', request, re.I):
+                            choices.append(original)
+                        if integrity.versions.approved_version(active_site) and not re.search(r'\boriginal\b', request, re.I):
+                            choices.append('@tailored/' + active_site)
+                    options['upload_choices'] = choices
+                    if (active_site == control.memory.target and active_site not in pending and not control.mentioned
+                            and integrity.versions.approved_version(active_site)
+                            and re.match(r'^(?:please )?(?:attach|upload)\b', request, re.I)
+                            and re.search(r'\b(?:approved|tailored|draft)\b', request, re.I)
+                            and not re.search(r"\b(?:original|fill|apply|submit|consent|instead|not|don't|never)\b|\?", request, re.I)):
+                        options['approved_upload'] = '@tailored/' + active_site
+                model_input = messages
+                if control:
+                    context = control.memory.context()
+                    context['active_site'] = active_site
+                    if active_site in control.memory.jobs:
+                        context['resume_fields'] = control.memory.jobs[active_site].source.get('facts', {})
+                    model_input = [dict(messages[0], content=messages[0]['content'] +
+                                        ' Current simulated jobs: ' + json.dumps(context)), *messages[1:]]
+                confirmed = integrity.confirmed_addition.get(active_site) if integrity else None
+                if planned:
+                    response = {'message': {'role': 'assistant', 'content': '', 'tool_calls': [planned]}}
+                    log('workflow_step', planned)
+                elif confirmed and control.memory.target == active_site:
+                    # Replay only the displayed sentence and destination, never a regenerated variant.
+                    destination, text = confirmed
+                    call = {'source': 'applicant_confirmation', 'function': {'name': 'add_achievement',
+                            'arguments': {'destination': destination, 'achievement': text}}}
+                    response = {'message': {'role': 'assistant', 'content': '', 'tool_calls': [call]}}
+                    log('confirmed_resume_edit', call)
+                else:
+                    if control:
+                        try:
+                            response = control.interrupt.infer(chat, model_input, args.model,
+                                                               multi_job=args.multi_job, two_sites=args.two_sites, **options)
+                        except (OSError, json.JSONDecodeError) as exc:
+                            log('model_unavailable', str(exc))
+                            print('I lost contact with the model. Your browser drafts are still open.')
+                            control.next_input = '/pause'
+                            continue
+                        if control.interrupt.requested:
+                            log('model_response_discarded', dict(site=active_site))
+                            continue
+                    else:
+                        response = chat(model_input, args.model, multi_job=args.multi_job, two_sites=args.two_sites, **options)
+                    log('model_response', response)
                 if response.get('decision_error'):
                     messages.append({'role': 'user', 'content': 'Invalid action: ' + response['decision_error']})
                     continue
@@ -497,24 +728,8 @@ def run_application(args, applicant=None):
                     if args.two_sites:
                         current = snapshot(f'{turn:03d}-verify-response')
                         if 'structured_decision' in response and not (applicant and message.get('content')):
-                            artifact = tailored_paths.get('@tailored/' + active_site)
-                            generated = bool(artifact and Path(artifact).is_file())
-                            digest = page.evaluate("""async () => {
-                                const file = document.querySelector('input[type=file]')?.files[0];
-                                if (!file) return null;
-                                const hash = await crypto.subtle.digest('SHA-256', await file.arrayBuffer());
-                                return Array.from(new Uint8Array(hash), b => b.toString(16).padStart(2,'0')).join('');
-                            }""")
-                            attached = generated and hashlib.sha256(Path(artifact).read_bytes()).hexdigest() == digest
-                            lines = [f'{active_site} application']
-                            for field in current['fields']:
-                                value = field['checked'] if field['type'] == 'checkbox' else field['value']
-                                lines.append(f"{field['name']}: {value if value != '' and value != [] else '(empty)'}")
-                            lines.extend([f'Tailored résumé generated: {generated}', f'Tailored résumé attached: {attached}',
-                                          f'Submission recorded: {active_site in confirmed_submissions}'])
-                            content = '\n'.join(lines)
+                            content = verified_report(current)
                             messages[-1]['content'] = content
-                            log('verified_report', {'site': active_site, 'generated': generated, 'attached': attached, 'text': content})
                         else:
                             issues = unsupported_completion_claims(content, current, tailored_paths.get('@tailored/' + active_site), active_site in confirmed_submissions)
                     plan_only = args.two_sites and is_action_plan_without_tool_calls(content)
@@ -547,13 +762,18 @@ def run_application(args, applicant=None):
                 review_ready = False
                 pending_update = None
                 cancelled_calls = []
-                for index, call in enumerate(calls):
+                # Keep runner actions separate from the model response saved in history.
+                queue = list(calls)
+                for index, call in enumerate(queue):
                     function = call['function']; name = function['name']; params = function.get('arguments', {})
                     if isinstance(params, str): params = json.loads(params)
                     # Accept equivalent argument names often emitted by local models; retain
                     # the original tool call in the trace and never infer checkbox consent.
                     action_record = {'name': name, 'arguments': params}
                     if args.two_sites: action_record.update(site_id=active_site, url=page.url)
+                    if call.get('source') in ('applicant_answer', 'automatic_preview'):
+                        action_record['source'] = call['source']
+                        messages.append({'role': 'assistant', 'content': '', 'tool_calls': [{'function': function}]})
                     log('tool_call', action_record)
                     if pending_update is not None:
                         result = 'Not executed: the user provided a new instruction.'
@@ -561,37 +781,70 @@ def run_application(args, applicant=None):
                         log('tool_result', {'name': name, 'result': result})
                         messages.append({'role': 'tool', 'tool_name': name, 'content': json.dumps(result)})
                         continue
+                    blocked = False
                     try:
-                        if active_site in pending and name != 'preview_resume' and name not in EDIT_TOOLS:
-                            raise ValueError('Review the edited draft with /approve or /reject first.')
+                        if control:
+                            control.checkpoint()
+                        if (active_site in pending and name not in EDIT_TOOLS
+                                and name not in ('preview_resume', 'switch_site', 'open_site', 'ask_user', 'inspect_page')):
+                            raise Blocked('Review the edited draft with /approve or /reject first.')
                         params = dict(params)
                         if 'selector' not in params and isinstance(params.get('field'), str):
                             params['selector'] = params['field']
                         if name == 'upload' and 'path' not in params and isinstance(params.get('file_path'), str):
                             params['path'] = params['file_path']
+                        upload = control.before(page, active_site, name, params, tailored_paths) if control else None
+                        if (control and name == 'click' and not planned
+                                and needs_submission_steps(control, page, active_site)):
+                            # A validated model proposal must take the same route as
+                            # a direct submit request. Discard any queued shortcuts.
+                            control.workflow = 'submit'
+                            if queue[index + 1:]:
+                                log('actions_cancelled', [c['function']['name'] for c in queue[index + 1:]])
+                                del queue[index + 1:]
+                            log('submission_routed', dict(site=active_site))
+                            result = 'Checking the attachment and consent before final review.'
+                            log('tool_result', dict(name=name, result=result))
+                            messages.append({'role': 'tool', 'tool_name': name, 'content': result})
+                            turns_in_request -= 1
+                            break
+                        if control and upload == 'verified':
+                            result = 'Already verified. No change needed.'
+                            log('tool_result', dict(name=name, result=result))
+                            messages.append({'role': 'tool', 'tool_name': name, 'content': result})
+                            if not control.workflow and not queue[index + 1:]:
+                                review_ready = True
+                            continue
+                        if control:
+                            control.checkpoint()
                         if name == 'inspect_page': result = snapshot(f'{turn:03d}-{index}-inspect')
                         elif name == 'fill': page.locator(params['selector']).fill(params['value']); result = 'Filled.'
-                        elif name == 'select': page.locator(params['selector']).select_option(params['value']); result = 'Selected.'
+                        elif name == 'select':
+                            page.locator(params['selector']).select_option(params['value'])
+                            result = f"Selected {params['value']}." if control else 'Selected.'
                         elif name == 'check': page.locator(params['selector']).set_checked(params['checked']); result = 'Updated checkbox.'
                         elif name == 'upload':
                             requested_path = params.get('path', params.get('file'))
                             if not isinstance(requested_path, str) or not requested_path:
                                 raise ValueError('Upload requires a path (or file) and selector.')
                             source_path = tailored_paths.get(requested_path, requested_path)
-                            if applicant and source_path not in (profile.get('resume_path'), *tailored_paths.values()):
-                                raise ValueError('Use the supplied resume path or a generated tailored file.')
-                            generated = integrity is not None and source_path in tailored_paths.values() and source_path != profile.get('resume_path')
-                            if generated:  # upload the approved file in the applicant's format (TXT, PDF or DOCX)
-                                source_path = integrity.versions.approved_file(active_site, integrity.format_for(requested_path, active_site))
-                                integrity.versions.check_upload(active_site, source_path)
-                            page.locator(params['selector']).set_input_files(str((ROOT / source_path).resolve()))
+                            generated = control and source_path != integrity.profile.get('resume_path')
+                            page.locator(params['selector']).set_input_files(upload if control else str((ROOT / source_path).resolve()))
                             result = 'Uploaded.'
+                            if control and not generated:
+                                digest = page.locator(params['selector']).evaluate("""async e => {
+                                    const bytes = await e.files[0].arrayBuffer();
+                                    const hash = await crypto.subtle.digest('SHA-256', bytes);
+                                    return Array.from(new Uint8Array(hash), b => b.toString(16).padStart(2,'0')).join('');
+                                }""")
+                                if digest != hashlib.sha256(upload['buffer']).hexdigest():
+                                    raise Blocked('The attachment does not match the original résumé.')
                             if generated:
                                 check = integrity.versions.verify_upload(page, active_site, params['selector'])
-                                if not check['verified']:
-                                    raise ValueError('The attached file does not match the approved résumé.')
+                                if not check['verified'] or check['attached_sha256'] != hashlib.sha256(upload['buffer']).hexdigest():
+                                    raise Blocked('The attached file does not match the approved résumé.')
                                 result = {'uploaded': True, 'version_id': check['version_id'], 'format': check['format'],
-                                          'file': Path(source_path).name, 'sha256': check['attached_sha256'], 'verified': True}
+                                          'file': upload['name'], 'sha256': check['attached_sha256'], 'verified': True}
                         elif name in ('tailor_resume', 'tailor_resume_with_preferences') and args.two_sites:
                             preferences = None
                             if name == 'tailor_resume_with_preferences':
@@ -599,14 +852,13 @@ def run_application(args, applicant=None):
                             source_path = params.get('path', params.get('resume_path', params.get('profile_path')))
                             if not isinstance(source_path, str) or not source_path:
                                 raise ValueError('Tailoring requires the original resume file path as path.')
-                            if applicant and source_path != profile.get('resume_path'):
+                            if applicant and source_path != control.memory.jobs[active_site].source.get('resume_path'):
                                 raise ValueError('Use the resume attached by the applicant.')
-                            previous_preview = tailored_paths.get('@preview/' + active_site) if applicant else None
                             if integrity is not None:
                                 preferences = integrity.engine_options(active_site, preferences)
                             result = tailor_resume_for_page(page, source_path, run, preferences)
                             if integrity is not None:
-                                problems = integrity.check_tailoring(active_site, profile.get('resume_text', ''), result['tailored_text'])
+                                problems = integrity.check_tailoring(active_site, integrity.profile.get('resume_text', ''), result['tailored_text'])
                                 if problems:
                                     result['integrity_problems'] = problems
                                 integrity.versions.register(active_site, result['job_id'], result['tailored_path'], 'tailor_resume')
@@ -616,13 +868,19 @@ def run_application(args, applicant=None):
                                 drafts[active_site] = load_draft(result['tailored_path'])
                                 result['draft'] = describe(drafts[active_site])
                             history.pop(active_site, None)
+                            tailored_paths.pop('@preview/' + active_site, None)
                             tailored_paths[handle] = result['tailored_path']
                             result['artifact_path'] = result['tailored_path']
                             result['tailored_path'] = handle
-                            if previous_preview:
-                                messages.append({'role': 'user', 'content': 'The resume has been revised. Call preview_resume to show the latest version to the applicant.'})
                             result['before'] = {k: result['before'][k] for k in ('score', 'coverage_percent', 'prominence_percent')}
                             result['after'] = {k: result['after'][k] for k in ('score', 'coverage_percent', 'prominence_percent')}
+                            if applicant:
+                                # The preview is part of generation. Discard any further model actions
+                                # until the applicant has seen this version and given a new instruction.
+                                if queue[index + 1:]:
+                                    log('actions_cancelled', [c['function']['name'] for c in queue[index + 1:]])
+                                queue[index + 1:] = [{'source': 'automatic_preview',
+                                                     'function': {'name': 'preview_resume', 'arguments': {}}}]
                         elif applicant and (name == 'preview_resume' or name in EDIT_TOOLS):
                             handle = '@tailored/' + active_site
                             artifact = tailored_paths.get(handle)
@@ -678,10 +936,16 @@ def run_application(args, applicant=None):
                             print(f"Draft {pdf_path.parent.name[:8]} for {employer} opened for review. PDF saved at {pdf_path}")
                             if changes:
                                 print('Request another edit, /approve this resume only, or /reject the last edit.')
+                            else:
+                                print('Review the draft, then type /approve or request an edit. Attachment requires separate permission.')
                         elif name == 'click':
-                            result = click_element(page, params['selector'])
+                            result = (control.submit(page, active_site, params['selector'], click_element)
+                                      if control else click_element(page, params['selector']))
                             if args.two_sites and isinstance(result, dict) and result.get('submission') == 'recorded':
                                 confirmed_submissions.add(active_site)
+                                if control:
+                                    print(f"Submitted to {control.memory.jobs[active_site].label}. Reference {result['reference']}")
+                                    review_ready = True
                         elif name == 'switch_job' and args.multi_job:
                             job_id = params['job_id']
                             if job_id not in ('job-a', 'job-b'): raise ValueError('Unknown job; use job-a or job-b.')
@@ -694,6 +958,8 @@ def run_application(args, applicant=None):
                             else:
                                 site_id = params.get('site_id', params.get('site'))
                             if site_id not in site_urls: raise ValueError('Use one of the two configured simulated sites.')
+                            if control:
+                                control.require_site(site_id)
                             opened = site_id not in site_pages or site_pages[site_id].is_closed()
                             if opened:
                                 new_page = browser_context.new_page()
@@ -706,25 +972,84 @@ def run_application(args, applicant=None):
                             page = site_pages[site_id]
                             page.bring_to_front()
                             active_site = site_id
+                            if control:
+                                integrity = control.integrity(active_site)
+                                if active_site in pending:
+                                    print(f'{control.memory.jobs[active_site].label} has an edit waiting for /approve or /reject.')
                             result = {'active_site': site_id, 'url': page.url, 'new_tab': opened}
                             log('site_opened' if opened else 'site_switched', result)
                             result['current_page'] = snapshot(f'{turn:03d}-{index}-site-open')
-                            result['candidate_profile'] = profile
+                            result['candidate_profile'] = control.memory.jobs[site_id].source if control else profile
                         elif name == 'ask_user':
+                            if control:
+                                control.asking(applicant, active_site, params['question'])
                             print('\nAgent:', params['question'])
                             result = (applicant.read if applicant else input)('Your response: ')
                             log('user_response', {'question': params['question'], 'response': result})
-                            if integrity is not None:
-                                integrity.on_user_message(result, active_site)
+                            if control:
+                                if queue[index + 1:]:
+                                    log('actions_cancelled', [c['function']['name'] for c in queue[index + 1:]])
+                                    del queue[index + 1:]
+                                if command(result) or result.lower() == '/jobs':
+                                    control.redirect(result)
+                                    raise Blocked('I skipped the pending action.')
+                                followup = control.response(applicant, active_site, params['question'], result,
+                                                            drafts.get(active_site))
+                                if followup:
+                                    queue.append(followup)
+                                request_text = control.memory.request
+                                integrity = control.integrity(active_site)
                         else: result = 'Unknown tool.'
+                        if control:
+                            control.record(page, active_site, name, params, result, upload, tailored_paths)
+                            if (name == 'check' and not control.workflow
+                                    and not re.search(r'\b(?:apply|submit|send)\b', control.memory.request, re.I)):
+                                print('Consent updated. No application was submitted.')
+                                review_ready = True
+                            if name == 'upload' and (options.get('approved_upload') or planned):
+                                print(f"Attached and verified {upload['name']} for {control.memory.jobs[active_site].label}.")
+                                review_ready = control.workflow not in ('apply', 'submit')
                     except EOFError:
                         if applicant:
                             raise
                         result = 'Tool error: input closed'
-                    except Exception as exc: result = 'Tool error: ' + str(exc)
+                    except blocked_errors as exc:
+                        blocked = True
+                        result = 'Blocked: ' + str(exc)
+                        log('action_not_executed', dict(site=active_site, action=name, reason=str(exc)))
+                        print(exc)
+                    except Exception as exc:
+                        result = 'Tool error: ' + str(exc)
+                        if control and name == 'preview_resume':
+                            review_ready = True
+                            print('I could not open the draft. Please request the preview again.', exc)
+                        if planned:
+                            blocked = True
+                            print('I could not verify this application step. Please check the draft.')
+                        if control and name == 'click':
+                            blocked = True
+                            print('I could not verify submission. Check the application before trying again.')
+                        if control and name in ('fill', 'select'):
+                            blocked = True
+                            print('I could not confirm that change. Please check the form before continuing.')
                     log('tool_result', {'name': name, 'result': result})
                     messages.append({'role': 'tool', 'tool_name': name, 'content': json.dumps(result, ensure_ascii=False)})
-                    log('state', snapshot(f'{turn:03d}-{index}-after'))
+                    observed = snapshot(f'{turn:03d}-{index}-after')
+                    log('state', observed)
+                    if control and name == 'upload' and review_ready:
+                        verified_report(observed)
+                    if control and (blocked or control.interrupt.requested or review_ready) and queue[index + 1:]:
+                        log('actions_cancelled', [c['function']['name'] for c in queue[index + 1:]])
+                    if control and control.interrupt.requested:
+                        review_ready = True
+                        break
+                    if blocked:
+                        verified_report(observed)
+                        print(control.memory.jobs[active_site].summary())
+                        review_ready = True
+                        break
+                    if review_ready:
+                        break
                     if applicant and (name in EDIT_TOOLS or
                                       (name == 'preview_resume' and isinstance(result, dict))):
                         if isinstance(result, str):
@@ -732,9 +1057,15 @@ def run_application(args, applicant=None):
                         review_ready = True
                         break
                     if args.pause_after_action and name not in ('inspect_page', 'ask_user'):
-                        update = input('Press Enter to continue, or enter an instruction: ').strip()
+                        prompt = 'Press Enter to continue, or enter an instruction: '
+                        update = control.interrupt.read(prompt) if control else input(prompt).strip()
                         if update:
                             log('user_intervention', update)
+                            if control:
+                                log('actions_cancelled', [c['function']['name'] for c in queue[index + 1:]])
+                                control.next_input = update
+                                review_ready = True
+                                break
                             pending_update = update
                 if review_ready:
                     if not next_request():
@@ -749,12 +1080,13 @@ def run_application(args, applicant=None):
                     log('correction_context', context)
                     messages.append({'role': 'user', 'content': pending_update})
                     messages.append({'role': 'user', 'content': 'The user interrupted the previous batch. The actions listed below were not executed. The earlier task remains in effect except where the user updated it. Review the current form and decide what, if anything, remains authorized.\n' + json.dumps(context, ensure_ascii=False)})
-            else: log('limit', 'Maximum model turns reached.')
         except EOFError:
             log('session_end', 'Input closed.')
         except (urllib.error.URLError, Exception) as exc:
             log('error', str(exc)); print('Run failed:', exc)
         finally:
+            if control:
+                log('final_application_memory', control.memory.context())
             try: log('final_state', snapshot('final'))
             except Exception as exc: log('snapshot_error', str(exc))
             if args.multi_job:

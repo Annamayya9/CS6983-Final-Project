@@ -1,0 +1,57 @@
+<!doctype html><html lang="en"><meta charset="utf-8">
+<title>Application viewer</title>
+<style>
+body{margin:0;background:#172d35;color:white;font:16px system-ui}
+header{display:flex;gap:2em;align-items:center;padding:0 2vw;height:52px}
+a{color:#a3f5dc;font-weight:600}#screen{height:calc(100vh - 52px)}
+</style>
+<header><strong>Application viewer</strong><span id="status">Connecting…</span>
+<a id="review" hidden target="_blank" rel="noopener">Open résumé comparison ↗</a></header>
+<div id="screen"></div>
+<script type="module">
+import RFB from './core/rfb.js';
+const status=document.querySelector('#status'), screen=document.querySelector('#screen');
+const client=new RFB(screen,'ws://'+location.host+'/websockify');
+client.viewOnly=true;
+client.scaleViewport=true;
+let timer;
+async function checkVersion(){
+  try{
+    const response=await fetch('/current.json',{cache:'no-store'});
+    if(!response.ok)return;
+    const {version}=await response.json();
+    if(!/^[0-9a-f]{32}$/.test(version))return;
+    const link=document.querySelector('#review');
+    link.href='/review-'+version+'.html';
+    link.hidden=false;
+  }catch{}
+}
+client.addEventListener('disconnect',()=>{
+  clearInterval(timer);
+  status.textContent='Session closed. Return to the terminal.';
+  document.querySelector('#review').hidden=true;
+});
+client.addEventListener('connect',()=>{
+  status.textContent='Scroll to inspect. Respond in the terminal.';
+  timer=setInterval(checkVersion,1000);
+  checkVersion();
+  // Keep noVNC in view-only mode. Send only wheel pulses to the remote screen.
+  const canvas=screen.querySelector('canvas');
+  let delta=0;
+  canvas.addEventListener('wheel',event=>{
+    if(event.ctrlKey || !event.deltaY)return;
+    event.preventDefault();
+    const rect=canvas.getBoundingClientRect();
+    const x=Math.floor((event.clientX-rect.left)*canvas.width/rect.width);
+    const y=Math.floor((event.clientY-rect.top)*canvas.height/rect.height);
+    delta+=event.deltaY*(event.deltaMode===0?1:40);
+    if(Math.abs(delta)<30)return;
+    const steps=Math.min(6,Math.floor(Math.abs(delta)/30));
+    for(let i=0;i<steps;i++){
+      RFB.messages.pointerEvent(client._sock,x,y,delta>0?16:8);
+      RFB.messages.pointerEvent(client._sock,x,y,0);
+    }
+    delta=0;
+  },{capture:true,passive:false});
+});
+</script></html>

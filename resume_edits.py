@@ -126,6 +126,107 @@ def single_line(value):
     return BULLET.sub(r'\2', value.strip()).strip()
 
 
+TARGET = re.compile(
+    r'\b(?:(?:work )?experience |projects? )?'
+    r'(?P<ordinal>first|second|third|fourth|fifth|last|final|\d+(?:st|nd|rd|th)?) '
+    r'(?:(?:work )?experience |projects? )?(?:bullet(?: point)?|point)(?: (?:of|in|under) (?:my |the )?'
+    r'(?:(?:work )?experience|projects?)(?: section)?)?\b', re.I)
+PLACEMENT = re.compile(r'\b(?:to|in|at|on|into|under)\s+(?:(?:my|the)\s+)?' + TARGET.pattern, re.I)
+
+
+ADDITION_VERBS = {'add', 'include', 'mention', 'insert', 'append', 'update', 'edit', 'change'}
+
+
+def resume_edit_request(request):
+    words = set(re.findall(r"[a-z]+", request.casefold()))
+    return bool(words & {'bullet', 'bullets', 'point', 'points'} and
+                words & (ADDITION_VERBS | {'rewrite', 'rephrase', 'move', 'remove', 'delete'}))
+
+
+def applicant_achievement(request):
+    """Extract supplied text only. Never take the proposed tool argument as applicant evidence."""
+    text = request.strip()
+    locations = list(PLACEMENT.finditer(text))
+    if len(locations) > 1 or '\n' in text:
+        return None
+    # Preserve quoted wording verbatim, including any placement words inside the quote.
+    text = text.replace('\u201c', '"').replace('\u201d', '"')
+    command = r'(?:please )?(?:add|include|append|mention|insert)\b'
+    quoted = re.fullmatch(r'([^"]*)"([^"]+)"([^"]*)', text)
+    if quoted:
+        instruction = PLACEMENT.sub('', quoted[1] + quoted[3]).strip(' ,:.!')
+        if (re.match(command, instruction, re.I) and
+                not re.search(r'\b(?:not|except|instead|remove|replace|pretend|maybe)\b|\?', instruction, re.I)):
+            return single_line(quoted[2])
+        return None
+    # Anchor the evidence to the entire first-person statement. The model
+    # cannot select a substring that drops a qualifier or adds a new claim.
+    targets = list(TARGET.finditer(text))
+    subject = re.search(r"\bI(?:['’]ve)?\s+", text, re.I)
+    if subject and len(targets) == 1 and targets[0].end() <= subject.start():
+        prefix = text[:subject.start()].casefold().replace('’', "'")
+        # Only edit instructions and connecting words may precede the fact.
+        # Other context (hypotheticals, exclusions, multiple tasks) needs review.
+        words = set(TARGET.sub(' ', prefix).replace(',', ' ').replace(':', ' ').split())
+        connectors = {'please', 'my', 'the', 'to', 'in', 'on', 'at', 'under', 'into', 'of',
+                      'that', 'with', 'saying', 'say', 'reflect', 'show', 'include', 'and'}
+        if not words & ADDITION_VERBS or words - ADDITION_VERBS - connectors:
+            return None
+        body = text[subject.start():]
+    else:
+        if locations:
+            loc = locations[0]
+            if text[:loc.start()].strip() and text[loc.end():].strip(' .!,'):
+                if not re.fullmatch(command, text[:loc.start()].strip(), re.I):
+                    return None
+            text = (text[:loc.start()] + ' ' + text[loc.end():]).strip(' ,:')
+        match = re.fullmatch(command + r'[ :]*(.+)', text, re.I)
+        if not match:
+            return None
+        body = match[1].strip()
+    fact = re.fullmatch(r"(?:that\s+)?I(?:['’]ve)?\s+(.+)", body, re.I)
+    if not fact or re.search(r"\b(?:maybe|might|could|would|should|pretend|also add|bullet|please|submit|upload|attach)\b|[?;]", body, re.I):
+        return None
+    fact = fact[1].strip().rstrip('.! ').strip()
+    if re.search(r'\.\s+|\b(?:and then|and move|and change|and remove|and make|and rewrite)\b', fact, re.I):
+        return None
+    if not fact:
+        return None
+    return fact[0].upper() + fact[1:] + '.'
+
+
+def requested_bullets(request, draft):
+    """Resolve displayed positions within the current draft, independent of model IDs."""
+    targets = list(TARGET.finditer(request))
+    if not targets:
+        return None
+    if len(targets) != 1:
+        return []
+    target = targets[0]
+    word = target['ordinal'].lower()
+    section = next((s for s in ('experience', 'project') if s in target[0].lower()), None)
+    matches = []
+    for group in groups(draft):
+        if section:
+            start = draft['bullets'][group[0]]
+            heading = next((line.strip().lower() for line in reversed(draft['lines'][:start])
+                            if line.strip().lower() in ('experience', 'work experience', 'professional experience',
+                                                       'projects', 'project', 'education', 'skills')), '')
+            if section not in heading:
+                continue
+        positions = dict(first=1, second=2, third=3, fourth=4, fifth=5, last=len(group), final=len(group))
+        position = int(re.match(r'\d+', word)[0]) if word[0].isdigit() else positions[word]
+        if 1 <= position <= len(group):
+            matches.append(group[position - 1])
+    return matches
+
+
+def check_position(request, draft, destination):
+    matches = requested_bullets(request, draft)
+    if matches is not None and destination not in matches:
+        raise ValueError('The proposed bullet does not match the position you requested. Please identify the bullet by its text.')
+
+
 def ordinal_move(request, draft):
     """Cross-check explicit positions against the current order, never an ID suffix."""
     if not draft['additions']:
@@ -163,6 +264,38 @@ def ordinal_move(request, draft):
     if len(matches) != 1:
         raise ValueError('Which added achievement and destination bullet do you mean? Please quote them.')
     return matches[0]
+
+
+def apply_achievement(draft, action, params, request, guard):
+    """Shared in-memory edit for the CLI and browser comparison workflow."""
+    before = render(draft)
+    bullets, additions = draft['bullets'], draft['additions']
+    dest = params.get('destination')
+    if action != 'remove_achievement' and dest not in bullets:
+        raise ValueError('Which bullet should receive this achievement?')
+    if action == 'add_achievement':
+        supplied = applicant_achievement(request) if guard else None
+        if guard:
+            check_position(request, draft, dest)
+        if supplied:
+            params = dict(params, achievement=supplied)
+        text = single_line(params['achievement'])
+        if normal(text) in normal(before) or any(normal(line) in normal(text)
+                                                for line in draft['lines'] if BULLET.match(line)):
+            raise ValueError('This overlaps existing text. Should I move an existing achievement?')
+        key = 'A' + uuid.uuid4().hex[:6]
+        additions[key] = dict(text=text, bullet_id=dest)
+    else:
+        key = params['achievement_id']
+        if key not in additions:
+            raise ValueError('Which previously added achievement do you mean?')
+        if action == 'remove_achievement':
+            del additions[key]
+        else:
+            if additions[key]['bullet_id'] == dest:
+                raise ValueError('That addition is already there. Which other bullet do you mean?')
+            additions[key]['bullet_id'] = dest
+    return params
 
 
 def propose(path, action, params, request, previous=None, expected=None, guard=None):
@@ -209,26 +342,7 @@ def propose(path, action, params, request, previous=None, expected=None, guard=N
             raise ValueError('This would duplicate another bullet. Which wording should I use?')
         draft['lines'][i] = BULLET.match(draft['lines'][i])[1] + text
     elif action in ('add_achievement', 'move_achievement', 'remove_achievement'):
-        dest = params.get('destination')
-        if action != 'remove_achievement' and dest not in bullets:
-            raise ValueError('Which bullet should receive this achievement?')
-        if action == 'add_achievement':
-            text = single_line(params['achievement'])
-            if normal(text) in normal(before) or any(normal(line) in normal(text)
-                                                    for line in draft['lines'] if BULLET.match(line)):
-                raise ValueError('This overlaps existing text. Should I move an existing achievement?')
-            key = 'A' + uuid.uuid4().hex[:6]
-            additions[key] = dict(text=text, bullet_id=dest)
-        else:
-            key = params['achievement_id']
-            if key not in additions:
-                raise ValueError('Which previously added achievement do you mean?')
-            if action == 'remove_achievement':
-                del additions[key]
-            else:
-                if additions[key]['bullet_id'] == dest:
-                    raise ValueError('That addition is already there. Which other bullet do you mean?')
-                additions[key]['bullet_id'] = dest
+        params = apply_achievement(draft, action, params, request, guard)
     else:
         raise ValueError('Unknown resume operation.')
     updated = render(draft)
@@ -268,6 +382,6 @@ def edit_choices(request, draft, move):
             return True, {'move_achievement'}
         if re.search(r'\b(remove|delete|drop)\b', text):
             return True, {'remove_achievement'}
-    if bullet and re.search(r'\b(add|append|include|mention|insert)\b', text):
+    if bullet and ADDITION_VERBS.intersection(re.findall(r'[a-z]+', text)):
         return True, {'add_achievement'}
     return False, set(EDIT_TOOLS) - {'rewrite_bullet', 'undo_edit'}

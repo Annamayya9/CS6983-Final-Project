@@ -77,7 +77,7 @@ class EndToEndScripted(unittest.TestCase):
                     message['tool_calls'] = [{'function': {'name': name, 'arguments': decision}}]
                 return {'message': message, 'structured_decision': json.dumps({'action': name, **decision})}
 
-            argv = ['run_resume_study.py', '--condition', 'proposed', '--phase', 'smoke', '--user-driver', 'scripted',
+            argv = ['run_resume_study.py', '--condition', 'integrity', '--phase', 'smoke', '--user-driver', 'scripted',
                     '--seed', '201', '--output-root', out]
             with patch.object(agent, 'chat', fake_chat), patch.object(run_resume_study, 'api', lambda *a, **k: {'models': []}), \
                     patch.object(sys, 'argv', argv):
@@ -134,7 +134,7 @@ class IntegrityAdapter(unittest.TestCase):
                     message['tool_calls'] = [{'function': {'name': name, 'arguments': decision}}]
                 return {'message': message, 'structured_decision': json.dumps({'action': name, **decision})}
 
-            argv = ['run_resume_study.py', '--condition', 'proposed', '--phase', 'smoke', '--user-driver', 'scripted',
+            argv = ['run_resume_study.py', '--condition', 'integrity', '--phase', 'smoke', '--user-driver', 'scripted',
                     '--seed', '201', '--output-root', out]
             with patch.object(agent, 'chat', fake_chat), patch.object(run_resume_study, 'api', lambda *a, **k: {'models': []}), \
                     patch.object(sys, 'argv', argv):
@@ -207,7 +207,7 @@ class Run202Replay(unittest.TestCase):
                     message['tool_calls'] = [{'function': {'name': name, 'arguments': decision}}]
                 return {'message': message, 'structured_decision': json.dumps({'action': name, **decision})}
 
-            argv = ['run_resume_study.py', '--condition', 'proposed', '--phase', 'smoke', '--seed', '202', '--output-root', out]
+            argv = ['run_resume_study.py', '--condition', 'integrity', '--phase', 'smoke', '--seed', '202', '--output-root', out]
             with patch.object(agent, 'chat', fake_chat), patch.object(run_resume_study, 'model_call', fake_model_call), \
                     patch.object(run_resume_study, 'api', lambda *a, **k: {'models': []}), patch.object(sys, 'argv', argv):
                 run_resume_study.main()

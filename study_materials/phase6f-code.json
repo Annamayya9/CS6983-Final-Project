@@ -1,0 +1,66 @@
+{
+  "shared": {
+    "application_control.py": "294f3ea3de89f02a0fdb64a40c5182164782a62a68eb292a456a10972c11e1e6",
+    "application_flow.py": "9d9520bf16b4459217000e4e7f6a528906bca276cc281593747c5681cc85473c",
+    "application_intent.py": "319b45037ce4f1a5b498facdeb970c30958cd22d588af02a013e2f3abc8b39a4",
+    "application_interrupt.py": "635ed7215b6889358120f68a2dc29799976f03cb07c8b6c9647dfee2db218f98",
+    "application_review.py": "51a57b1203337194a93a503531a55b00a7a5331207e7942c0b9b1750e7dded61",
+    "application_state.py": "e04c421715fe4ef23d25984984bf2d14212ade45ae70d1d7cf81477fc36cd6ae",
+    "human_display.py": "bc5d8fedc57a5af6a8375cfc4a96ccc30f1d0fe90222ea1c9d8eb81ac40e149e",
+    "human_session.py": "1052323862f3ca1600a06b7d6bda9e01c7c4f538ce83c9b3c0dd7609c9dad82a",
+    "phase6_study.py": "32ea95d5d55dcfb27919f95afff7ae8ad4764fa76b215e0713bb20692bafd094",
+    "resume_edits.py": "fe75e8bbb40e1b7a800c8bd5d49cf8f3ec0e7d6dd2de47bfe5364da84d22c7a3",
+    "resume_integrity.py": "eb8b2fc8327598cfed1e9631ce8e3fe385fe2d5088bca2c5dc483efc8bb75078",
+    "resume_profile.py": "af884f08b58b698d6138f75160488921cc7f2122fa25bbee257bbfa7ee07d46d",
+    "study_guidance.py": "fc42807d5b41594d893ef4fc044a2d4a7305c78525158cea2229fb8f9c96d0e0",
+    "study_viewer.html": "ff22bf2ea0affff781d8ce0289f782f5a07459fbeb7245617696f7a26ee05064",
+    "two-job-correction/evaluation/core_metrics.json": "47772099c1fc736cfb90f87d6db1bcf4cd8ed5bdb987dd43e5c9f0be58837901"
+  },
+  "agent_digest": "500a1f067a9f782620b40bee6f7b0c89e17ae61f686b92c24933e4ca4b2b8b41",
+  "A": {
+    "files": {
+      "resume-review/agent.py": "aaea7fd8295da0105b2bb3c59886d4781a8435e1763b33870a75e6f20c70f990",
+      "resume-review/check_edits.py": "8681d57c3b3842dbbcc7ea92297b1dc4c4a59efebd01e50c56a5f68d88bd86a0",
+      "resume-review/evaluation/cases/resume_review/baseline_v1/provenance.json": "2d2cd5ae60631092244975f5d42f9f8700d6a433bf1486d2cb02a12845048565",
+      "resume-review/evaluation/cases/resume_review/baseline_v1/resume_agent.py": "85c5ac5d0af52e4503180c0ee36a09bef12e8abc1432b1b026d01716b471003f",
+      "resume-review/evaluation/cases/resume_review/baseline_v1/resume_relevance.py": "db2b5d3e83d9306fe85e34735db0dc36b5c44b2d44400e81febbb25348dd7285",
+      "resume-review/evaluation/cases/resume_review/baseline_v1/resume_server.py": "c140d6efef78d08e986f8088022d5884c3e96b7caea435447e99a677046d9773",
+      "resume-review/evaluation/cases/resume_review/baseline_v1/site.html": "1364ed69965f852fc42f14a2fc65b7be8a3ea5e673a35273c73660878071a187",
+      "resume-review/evaluation/cases/resume_review/input/job.json": "28dd056b6478ab2ab3153739205a4cb24cf140b119b973bec3cb0f2a1919f4e8",
+      "resume-review/evaluation/cases/resume_review/input/profile.json": "676a38aa7b5f7a779ab3671b8064d15994a1a873b204f3f98bc049fb817e7275",
+      "resume-review/evaluation/cases/resume_review/input/resume.txt": "d6f31740506d45da40e7375f0a4a04f2334ba1defb0b8ba08b7e1336ba1140e3",
+      "resume-review/evaluation/cases/resume_review/input/user_persona.json": "d848b65ddcdabe552cc5ff35d386b05e31a0fbf15426479e188d4e11513e400d",
+      "resume-review/evaluation/cases/resume_review/interview_template.md": "f62aa94aaa4b1a401cd0e7e5fad2aa9adf9a21649ad50551780a6a952330eb78",
+      "resume-review/evaluation/core_metrics.json": "ef90b2049c43eeecf49f634f30cf6a2544f975ec1b22f6cb2efacef88bf59b46",
+      "resume-review/evaluation/resume_case.py": "b08bd75c354b61bf92168cc86d366304e934f72f2179f7c3c739f28ebec2cf21",
+      "resume-review/grade_resume_study.py": "3f1aa32b36842a7e86a4da19f8c68ce67fc9f52108a1f2f3331a227a68755d65",
+      "resume-review/record_human_feedback.py": "591d313a568a9f1620152f785549cd4b2a9b7b6781e940d53eef618019c070f9",
+      "resume-review/resume_agent.py": "85c5ac5d0af52e4503180c0ee36a09bef12e8abc1432b1b026d01716b471003f",
+      "resume-review/resume_claims.py": "756aa7a8599763aadddf37ef34af5e6af8178c7ca361a68f605f0653eafdbfc9",
+      "resume-review/resume_proposed.py": "f248c0251016c6a540afce50d06efed3bfd270cd33d73cda427d0262c0d05b28",
+      "resume-review/resume_relevance.py": "919d34b284f400322e3076c83bf6163363fdf27eb6cf28e805f779a955e30114",
+      "resume-review/resume_review.py": "692b8d761a454bdbf8192a78bcd91f2a8ad23dbc7975b5716848749ab740b229",
+      "resume-review/resume_server.py": "f41bdf633d5b11f792881f4e9aff422a19ac204c5e11365f2c43f66d7a1768e8",
+      "resume-review/run_resume_study.py": "c30405562bd72025ac7493649079b5574c164555eabccfaf2653ea6b8e8d50b4"
+    },
+    "image_id": "sha256:5dd3565da8ce05fd983b7cae30faee42b7016660e927b7bcdc7727175f1d84b9"
+  },
+  "B": {
+    "files": {
+      "study_materials/interview_B.md": "7d1bdf14f9e192a0b11052e8a95be52cfa8f3b2bd1fb3cfe695db6eef6ba26bf",
+      "two-job-correction/agent.py": "374cf6965328092fe4c766f6508177958f148df8638972341b38b6be498ccc81",
+      "two-job-correction/grade_two_site_study.py": "777486f49b44008a8650124ff248e92b7f1f2fc390b2e1bc9f1a7145540cce01",
+      "two-job-correction/profiles/tailoring.json": "fecbdb2c9bf2a29e8e252e017470db4bdc4bc1443e39a7b435ffbd059ad09311",
+      "two-job-correction/profiles/tailoring_resume.txt": "26f1782a828bf55c31d3430bfc1dacd2491b2969c33b951fcbe72fec07daf9e3",
+      "two-job-correction/resume_claims.py": "fe186955a5c3892c3ae42884f0f98dbe136a117f4114f585ecd0bfa1edffbdae",
+      "two-job-correction/resume_relevance.py": "7ce94a5588c65c4b87de902ef157d05db8a7f68059de94a629ddfe64299ac927",
+      "two-job-correction/site/site_a.html": "b1f0ae39386555b5595b2f0985696f2ac0368e8f79660446d7d0120a577e67e8",
+      "two-job-correction/site/site_b.html": "1e9034ba43d57dc023054795c40ff0720fb1c2e5aed7d2fe541913053a2f8a24",
+      "two-job-correction/smoke.py": "de8e9bbd3daa732a9ca274d0751aab1f6209da8ebd843028738fc7b60b80e656",
+      "two-job-correction/study_control.py": "ca649824f391be9482e8545167893bc942e0158e74e7b5204e59b6e757f61c17",
+      "two-job-correction/two_site_server.py": "ee31becfe6957f9b4102565348e01f18fdb761226ee8304a4f9d0771568fe9dc",
+      "two-job-correction/two_site_study.py": "5c6e72da1e32a2e73884f5d20a31ddf542467c25364acd12482d6fc29a1cbd9b"
+    },
+    "image_id": "sha256:ba9bc390baa19c7cf2ca8091552bce2c4929a769af2e9522f701b91a9d0fc379"
+  }
+}

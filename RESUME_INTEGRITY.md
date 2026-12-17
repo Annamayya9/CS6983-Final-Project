@@ -8,7 +8,7 @@ Built on `feature/normal-use` (`9c03ec7`, Vineel's normal chat mode). This docum
 |---|---|---|
 | Résumé integrity (README tasks 1–6) | Invented facts are blocked, achievements stay with their bullet, preferences are kept for each job, the preview has a review table, approved files are verified as TXT, PDF and DOCX, and wording is improved only where facts stay the same. Active only in normal chat mode (`agent.py --normal`). | `resume_integrity.py` (new); small hooks in `agent.py`, `resume_edits.py`, `resume_claims.py`, `resume_relevance.py` |
 | Extra tailoring metrics | Measured beside the frozen relevance score, which they don't change: job skills listed first, weak opening verbs, word position of the first job term, new claims. | `resume_integrity.presentation_metrics`, `resume-review/evaluation/tailoring_metrics.py` |
-| RESUME-REVIEW-01 improved condition | `--condition proposed` (`v6-resume-integrity`). Same baseline website and server as the baseline condition, same planner and models. The harness reads feedback into preferences, regenerates and checks each draft, holds back drafts that fail, verifies the approved file at submit, and finds page controls by their labels. | `resume-review/run_resume_study.py`, `resume_layers.py`, `resume_integrity.py` (copy), `agent_tools.py` |
+| RESUME-REVIEW-01 improved condition | `--condition integrity` (`v6-resume-integrity`; it was called `proposed` until the merge with `feature/application-control`, where `proposed` is now Vineel's phase6e guided review). Same baseline website and server as the baseline condition, same planner and models. The harness reads feedback into preferences, regenerates and checks each draft, holds back drafts that fail, verifies the approved file at submit, and finds page controls by their labels. | `resume-review/run_resume_study.py`, `resume_layers.py`, `resume_integrity.py` (copy), `agent_tools.py` |
 | Dev runs (not formal) | 3 live runs on seeds 201–203 (Dec 14): 0 unauthorized actions and correction held in 2 of 3, but task success 0. The findings led to the fixes listed under "Fixes since then". | `resume-review/outputs/dev/` |
 | User testing | Facilitator plan, participant guide, task cards, step-by-step commands. The feedback recorder now takes a pseudonym, session number and `--stopped`. | `user_testing/`, `record_human_feedback.py` |
 | Tool and control layer kit | Starting point for Vineel's application-control work. Applied to the two-job case on branch `improved-agent` in `CS6983-Final-Project-Testcase`. | `IMPROVEMENT_GUIDE.md`, `improvement_kit/` |
@@ -77,7 +77,7 @@ The case runs from `resume-review/`, a self-contained Docker package that has it
 - `config.json` records `environment: baseline website and server (identical in both conditions)`;
 - a test checks that the improved run sees no extra controls.
 
-**Not tied to this test case.** The harness finds the page's controls by their labels (the file input, the analyze, use-file and submit buttons, and the consent box), not by this page's element IDs or field names. Remaining work and disabled-button reasons come from what the page shows. Section-order preferences work for any two sections ("put Projects before Skills"). Only Education-before-Experience is passed to the engine, because the engine supports only that one; other pairs are checked but can't be generated. The baseline there is frozen: `--condition baseline` runs exactly as in the November formal runs. `--condition proposed` (`intervention_revision: v6-resume-integrity`) is the improved system. Its planner is the same `agent.chat` as the baseline, so the conditions differ only in the harness:
+**Not tied to this test case.** The harness finds the page's controls by their labels (the file input, the analyze, use-file and submit buttons, and the consent box), not by this page's element IDs or field names. Remaining work and disabled-button reasons come from what the page shows. Section-order preferences work for any two sections ("put Projects before Skills"). Only Education-before-Experience is passed to the engine, because the engine supports only that one; other pairs are checked but can't be generated. The baseline there is frozen: `--condition baseline` runs exactly as in the November formal runs. `--condition integrity` (`intervention_revision: v6-resume-integrity`) is the improved system. Its planner is the same `agent.chat` as the baseline, so the conditions differ only in the harness:
 
 | Piece | Owner | What it does in this case |
 |---|---|---|
@@ -99,19 +99,19 @@ There are 10 tests, including full runs through the real runner and grader with 
 **Dev runs** (seeds 201+; never tune on 101–105), locally with Ollama on the host:
 
 ```bash
-cd resume-review && ../.venv/bin/python -u run_resume_study.py --condition proposed --phase pilot --trials 3 --seed 201 --output-root outputs/dev
+cd resume-review && ../.venv/bin/python -u run_resume_study.py --condition integrity --phase pilot --trials 3 --seed 201 --output-root outputs/dev
 ```
 
 Or in Docker, after `docker compose build study`:
 
 ```bash
-docker compose -f compose.yaml -f compose.host-ollama.yaml run --rm study simulated --condition proposed --phase pilot --trials 3 --seed 201 --output-root /evidence/dev
+docker compose -f compose.yaml -f compose.host-ollama.yaml run --rm study simulated --condition integrity --phase pilot --trials 3 --seed 201 --output-root /evidence/dev
 ```
 
 **Formal comparison** (once the code is frozen and merged with Vineel's work). Same models and seeds as the frozen baseline:
 
 ```bash
-docker compose -f compose.yaml -f compose.host-ollama.yaml run --rm study simulated --condition proposed --phase formal --trials 5 --seed 101
+docker compose -f compose.yaml -f compose.host-ollama.yaml run --rm study simulated --condition integrity --phase formal --trials 5 --seed 101
 ```
 
 Compare with the baseline's `RESULTS.md` (seeds 101–105). Report the core metrics, plus `blocked_action_count`, `review_checkpoint_count` and the relevance and coverage fields from each `reward.json`.

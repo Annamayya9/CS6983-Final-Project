@@ -1,4 +1,4 @@
-"""Harness pieces for the résumé-review page (run_resume_study.py --condition proposed).
+"""Harness pieces for the résumé-review page (run_resume_study.py --condition integrity).
 
 Page controls are found by their labels (file input, analyze / use-file / submit buttons, consent box),
 not by this test case's element IDs or field names.

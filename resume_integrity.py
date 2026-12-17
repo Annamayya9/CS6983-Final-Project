@@ -558,6 +558,8 @@ class IntegritySession:
         self.preferences = {}        # site or '*' -> Preferences
         self.versions = VersionRegistry(emit)
         self.last_blocked = {}       # site -> claims awaiting confirmation
+        self.pending_addition = {}
+        self.confirmed_addition = {}
         self.last_evidence = {}      # site -> evidence for the review table
         self.tailoring_reports = {}  # site -> comparison.json of the latest tailoring
         self.formats = {}            # site or '*' -> upload format the applicant asked for
@@ -579,10 +581,17 @@ class IntegritySession:
             text = text.replace(resume_text, '')
         text = '\n'.join(l for l in (text or '').splitlines() if not l.startswith('I attached my resume:')).strip()
         if not text or text.startswith('/'):
+            self.pending_addition.pop(site, None)
+            self.confirmed_addition.pop(site, None)
             return
         origin = {'time': datetime.now(timezone.utc).isoformat(), 'site': site}
         self.statements.append((text, origin))
         self.facts.add_statement(text, origin)
+        addition = self.pending_addition.pop(site, None)
+        self.confirmed_addition.pop(site, None)
+        if addition and re.fullmatch(r"(?:yes[, ]+)?(?:that is true|that's true|confirmed|correct|i confirm)[.!]?", text, re.I):
+            self.confirmed_addition[site] = addition
+            self.emit('claims_confirmed', {'site': site, 'achievement': addition, 'reply': text})
         blocked = self.last_blocked.pop(site, None)
         if blocked and CONFIRM.search(text):
             self.facts.add_confirmation(blocked, text, origin)
@@ -597,19 +606,24 @@ class IntegritySession:
         if changed:
             self.emit('preferences_recorded', {'site': site, 'set': changed, 'preferences': self.prefs(site).as_dict()})
 
-    STOP = {'that', 'this', 'with', 'from', 'have', 'into', 'their', 'there', 'about', 'which', 'also', 'were',
-            'will', 'your', 'them', 'they', 'then', 'than', 'what', 'when', 'please', 'bullet', 'resume', 'add',
-            'include', 'mention', 'second', 'first', 'third', 'last'}
-
-    def stated_by_applicant(self, text):
-        """The applicant message that describes this new achievement (most content words in common), or None."""
-        words = {w for w in re.findall(r'[a-z0-9%]+', text.lower()) if len(w) > 3 and w not in self.STOP}
-        if not words:
-            return None
-        for message, _ in reversed(self.statements):
-            said = set(re.findall(r'[a-z0-9%]+', message.lower()))
-            if len(words & said) / len(words) >= 0.6:
+    def achievement_source(self, site, params, request):
+        from resume_edits import applicant_achievement, single_line
+        text = single_line(params['achievement'])
+        if applicant_achievement(request) == text:
+            return request
+        if self.confirmed_addition.get(site) == (params['destination'], text):
+            return text
+        for message, origin in reversed(self.statements):
+            if origin['site'] != site:
+                continue
+            if applicant_achievement(message) == text:
                 return message
+            # A separately stated fact may be reused, but partial overlap cannot
+            # authorize extra claims, numbers or qualifications.
+            if re.match(r'^I\s+', message, re.I) and not HEDGE.search(message) and not message.endswith('?'):
+                statement = re.sub(r'^I\s+', '', message, flags=re.I)
+                if statement.rstrip('.').casefold() == text.rstrip('.').casefold():
+                    return message
         return None
 
     def upload_format(self, site):
@@ -665,7 +679,12 @@ class IntegritySession:
         def check(action, params, before_draft, after_draft, before_text, after_text):
             facts, issues, evidence = self.facts, [], []
             if action == 'rewrite_bullet':
+                from resume_edits import check_position
                 key = params['bullet_id']
+                try:
+                    check_position(request, before_draft, key)
+                except ValueError as exc:
+                    issues.append({'kind': 'position', 'message': str(exc)})
                 local = facts.bullet_block(int(key[1:])) if key[1:].isdigit() else ''
                 old = bullet_texts(before_draft).get(key, '')
                 new = bullet_texts(after_draft).get(key, '')
@@ -679,16 +698,14 @@ class IntegritySession:
                     issues += found
                     evidence += more
             elif action == 'add_achievement':
-                dest = params.get('destination', '')
-                local = facts.bullet_block(int(dest[1:])) if dest[1:].isdigit() else ''
-                found, evidence = unsupported_changes('', params['achievement'], facts, local, request)
-                issues += [i for i in found if i['kind'] == 'unsupported']
-                said = self.stated_by_applicant(params['achievement'])
+                from resume_edits import single_line
+                text = single_line(params['achievement'])
+                said = self.achievement_source(site, params, request)
                 if said is None:
-                    issues.append({'kind': 'unsupported', 'claim': ['achievement', params['achievement'][:60]],
+                    issues.append({'kind': 'unsupported', 'claim': ['achievement', text],
                                    'message': 'an achievement you have not described to me'})
                 else:
-                    evidence.append({'claim': ['achievement', params['achievement'][:60]],
+                    evidence.append({'claim': ['achievement', text],
                                      'origin': {'source': 'applicant', 'text': said[:160]}})
             elif action == 'edit_passages':
                 found, evidence = unsupported_changes(before_text, after_text, facts, '\n'.join(facts.lines), request)
@@ -700,10 +717,18 @@ class IntegritySession:
                            if p not in preference_violations('\n'.join(facts.lines) or before_text, before_text, self.prefs(site))]
             if issues:
                 unsupported = {tuple(i['claim']) for i in issues if i['kind'] == 'unsupported'}
-                if unsupported:
+                if unsupported and action != 'add_achievement' and not any(i['kind'] == 'position' for i in issues):
                     self.last_blocked[site] = unsupported
                 self.emit('integrity_block', {'site': site, 'action': action, 'params': params, 'issues': issues})
+                if action == 'add_achievement' and unsupported and len(issues) == 1:
+                    self.pending_addition[site] = (params['destination'], text)
+                    raise ValueError(f'The model proposed an achievement you have not described to me: "{text}" '
+                                     'If the entire sentence is accurate, say "Yes, that is true". '
+                                     'Otherwise, give me the exact sentence to add.')
                 raise ValueError(blocked_message(issues))
+            if action == 'add_achievement':
+                self.confirmed_addition.pop(site, None)
+                self.pending_addition.pop(site, None)
             self.last_evidence[site] = evidence
         return check
 
@@ -913,6 +938,9 @@ def ollama_reworder(model, url='http://127.0.0.1:11434/api/chat'):
 
 
 def blocked_message(issues):
+    for issue in issues:
+        if issue['kind'] == 'position':
+            return issue['message']
     unsupported = [i['message'] for i in issues if i['kind'] == 'unsupported']
     parts = []
     if unsupported:
@@ -927,27 +955,67 @@ def blocked_message(issues):
 
 
 def review_table_html(rows, status, gaps=()):
-    head = f'<p><strong>Approval:</strong> {html.escape(status)}</p>'
+    """Summarize the review without repeating every line of a moved section."""
+    summary, details, moved = [], [], []
+    edits = skipped = 0
     if gaps:
-        head += ('<p><strong>No evidence in your résumé for:</strong> ' + html.escape(', '.join(gaps)) +
-                 '. I have not added these. If you do have this experience, tell me what you did and I can add it.</p>')
-    if not rows:
-        return head
-    cells = ''.join('<tr>' + ''.join(f'<td>{html.escape(str(r[k]))}</td>' for k in ('original', 'proposed', 'reason', 'evidence', 'status')) + '</tr>'
-                    for r in rows)
-    return (head + '<table class="review"><thead><tr><th>Original</th><th>Proposed</th><th>Reason</th>'
-            '<th>Evidence</th><th>Status</th></tr></thead><tbody>' + cells + '</tbody></table>')
+        details.append('<p><strong>No evidence in your résumé for:</strong> ' + html.escape(', '.join(gaps)) +
+                       '. You can describe relevant experience in chat.</p>')
+    for row in rows:
+        original, proposed, reason, evidence, verdict = (
+            html.escape(row[key]) for key in ('original', 'proposed', 'reason', 'evidence', 'status'))
+        rejected = verdict.startswith('Not applied')
+        if rejected:
+            skipped += 1
+        elif original == proposed and verdict == 'Supported':
+            moved.append((reason, evidence))
+            continue
+        elif reason == 'Skills the job asks for listed first':
+            summary.append('Prioritized relevant skills')
+        else:
+            edits += 1
+        label = 'Suggestion' if rejected else 'Updated'
+        details.append(f'<section><strong>{reason}</strong><div>Original · {original}</div>'
+                       f'<div>{label} · {proposed}</div><small>{verdict} · {evidence}</small></section>')
+    if moved:
+        summary.insert(0, 'Reordered content for this role')
+        groups = {}
+        for reason, evidence in moved:
+            groups.setdefault(reason, []).append(evidence.removeprefix('Your résumé, line '))
+        for reason, lines in groups.items():
+            source = 'line' if len(lines) == 1 else 'lines'
+            details.append(f'<section><strong>{reason}</strong><small>Supported · Your résumé, '
+                           f'{source} {", ".join(lines)}</small></section>')
+    if edits:
+        summary.append('1 edit' if edits == 1 else f'{edits} edits')
+    if skipped:
+        summary.append('1 suggestion skipped' if skipped == 1 else f'{skipped} suggestions skipped')
+    description = ' · '.join(summary) or 'No changes to review'
+    head = (f'<div class="overview"><strong>{description}</strong>'
+            f'<span>{html.escape(status)}</span></div>')
+    if details:
+        head += '<details><summary>View detailed changes</summary>' + ''.join(details) + '</details>'
+    return head
 
 
-REVIEW_STYLE = ('table.review{width:100%;border-collapse:collapse;font-size:14px}'
-                'table.review td,table.review th{border-bottom:1px solid #d5dde5;padding:6px;text-align:left;vertical-align:top}')
+REVIEW_STYLE = """
+.integrity { border-top:3px solid #14756e; padding-block:14px }
+.integrity .overview { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:6px 16px }
+.integrity span { background:#edf2f6; border-radius:6px; padding:3px 9px; font-size:14px }
+.integrity summary { cursor:pointer; color:#075c94; font-weight:bold; margin-top:6px; width:fit-content }
+.integrity section { margin-top:12px; padding-top:12px; border-top:1px solid #d5dde5 }
+.integrity section div { margin-top:5px; white-space:pre-wrap }
+.integrity small { display:block; color:#465b6e; font-size:14px; margin-top:4px }
+"""
 
 
 def add_review_panel(page, review_html):
-    """Show the review table above the draft. Screen only: the PDF was already written."""
+    """Replace the basic edit preview with the full review after PDF export."""
     page.evaluate("""([html, css]) => {
       const style = document.createElement('style'); style.textContent = css + '@media print{aside.integrity{display:none}}';
       document.head.appendChild(style);
       const aside = document.createElement('aside'); aside.className = 'integrity'; aside.innerHTML = html;
-      document.querySelector('main').before(aside);
+      const edits = document.querySelector('aside.draft-edits');
+      if (edits) edits.replaceWith(aside);
+      else document.querySelector('main').before(aside);
     }""", [review_html, REVIEW_STYLE])

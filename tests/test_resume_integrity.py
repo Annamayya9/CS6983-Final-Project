@@ -52,6 +52,27 @@ class Fixture(unittest.TestCase):
 class FactualIntegrity(Fixture):
     """Task 2."""
 
+    def test_update_uses_applicant_fact_and_displayed_section(self):
+        path, _ = tailored(self.tmp.name, SAMPLE)
+        request = "please update the 3rd bullet in my experience saying that I've presented work to non-technical people every week"
+        key = bullet_id(path, '- Collaborated')
+        params = dict(destination=key, achievement='Presented weekly to 50 executives and raised sales 30%.')
+        revision = self.edit(path, 'add_achievement', params, request)
+        expected = 'Presented work to non-technical people every week.'
+        self.assertEqual(list(load_draft(revision.after)['additions'].values()), [dict(bullet_id=key, text=expected)])
+        for wrong in (request.replace('3rd', '2nd'), request.replace('experience', 'projects')):
+            with self.assertRaisesRegex(ValueError, 'position'):
+                self.edit(path, 'add_achievement', params, wrong)
+        with self.assertRaisesRegex(ValueError, 'position'):
+            self.edit(path, 'add_achievement', dict(params, destination=bullet_id(path, '- Added automated')),
+                      request.replace('3rd', '2nd'))
+
+    def test_uncertain_facts_are_not_direct_edits(self):
+        from resume_edits import applicant_achievement
+        for prefix in ("Don't update", 'Imagine I update', 'Maybe update'):
+            self.assertIsNone(applicant_achievement(prefix + ' my third bullet saying I led 50 people.'))
+        self.assertIsNone(applicant_achievement('Update the first bullet saying I might have saved 30%.'))
+
     def test_unsupported_skill_from_the_job_description_is_not_added(self):
         path, _ = tailored(self.tmp.name, SAMPLE)
         change = [{'old_text': 'Python, SQL, REST APIs, Git, Excel', 'new_text': 'Python, SQL, REST APIs, JavaScript, Git, Excel'}]
@@ -92,6 +113,55 @@ class FactualIntegrity(Fixture):
             self.edit(path, 'add_achievement', {'destination': key, 'achievement': 'Presented weekly to stakeholders.'}, 'improve it')
         self.session.on_user_message('Add that I presented weekly to non-technical stakeholders.', 'site-a')
         self.edit(path, 'add_achievement', {'destination': key, 'achievement': 'Presented weekly to non-technical stakeholders.'}, 'add it')
+
+    def test_applicant_sentence_replaces_model_embellishment(self):
+        path, _ = tailored(self.tmp.name, SAMPLE)
+        key = bullet_id(path, '- Collaborated')
+        request = 'Please add that I presented to non-technical folks weekly in the third bullet of my experience.'
+        self.session.on_user_message(request, 'site-a')
+        params = dict(destination=key, achievement='- Presented to non-technical stakeholders weekly on project progress and findings.')
+        revision = self.edit(path, 'add_achievement', params, request)
+        self.assertEqual(list(load_draft(revision.after)['additions'].values()),
+                         [dict(bullet_id=key, text='Presented to non-technical folks weekly.')])
+        self.assertNotIn('integrity_block', self.events)
+        self.assertEqual(self.session.last_evidence['site-a'][0]['origin']['text'], request)
+
+    def test_exact_quote_and_explicit_metric(self):
+        path, _ = tailored(self.tmp.name, SAMPLE)
+        key = bullet_id(path, '- Collaborated')
+        for request, expected in [
+            ('Add "Led 3 workshops." to my third experience bullet.', 'Led 3 workshops.'),
+            ('In the third bullet of my experience, include that I reduced costs by 20%.', 'Reduced costs by 20%.'),
+        ]:
+            rev = self.edit(path, 'add_achievement', dict(destination=key, achievement='Managed 40 staff.'), request)
+            self.assertEqual(rev.changes[0]['new_text'], rev.changes[0]['old_text'] + ' ' + expected)
+
+    def test_direct_edit_still_checks_destination(self):
+        path, _ = tailored(self.tmp.name, SAMPLE)
+        with self.assertRaisesRegex(ValueError, 'position'):
+            self.edit(path, 'rewrite_bullet', dict(bullet_id=bullet_id(path, '- Collaborated'),
+                      text='Worked with the software team to test application features.'),
+                      'Rewrite my first experience bullet.')
+        self.assertIn('integrity_block', self.events)
+        with self.assertRaisesRegex(ValueError, 'position'):
+            self.edit(path, 'add_achievement', dict(destination=bullet_id(path, '- Collaborated'), achievement='Done.'),
+                      'Add that I ran weekly demos to the first bullet.')
+
+    def test_confirmation_binds_full_claim_and_bullet(self):
+        path, _ = tailored(self.tmp.name, SAMPLE)
+        key = bullet_id(path, '- Collaborated')
+        text = 'Presented to non-technical stakeholders weekly on project progress and findings.'
+        params = dict(destination=key, achievement='- ' + text)
+        with self.assertRaises(ValueError) as blocked:
+            self.edit(path, 'add_achievement', params, 'Improve this bullet')
+        self.assertIn(text, str(blocked.exception))
+        self.session.on_user_message('Yes, that is true', 'site-a')
+        self.assertIsNone(self.session.achievement_source('site-a', dict(params, achievement=text + ' Won awards.'), 'yes'))
+        self.assertIsNone(self.session.achievement_source('site-a', dict(params, destination='B7'), 'yes'))
+        self.assertIsNone(self.session.achievement_source('site-b', params, 'yes'))
+        rev = self.edit(path, 'add_achievement', dict(params, achievement=text), 'Yes, that is true')
+        self.assertIn(text, rev.after.read_text(encoding='utf8'))
+        self.assertNotIn('site-a', self.session.confirmed_addition)
 
     def test_engine_output_adds_no_claims(self):
         _, report = tailored(self.tmp.name, REVIEW_CASE)
@@ -302,6 +372,32 @@ class UploadFormat(unittest.TestCase):
 class AgentRun(unittest.TestCase):
     """The whole normal-mode loop with a scripted model: invented result blocked, approval, verified upload."""
 
+    def test_confirmed_achievement_replays_without_regeneration(self):
+        source = (ROOT / 'profiles/sample_resume.pdf').resolve()
+        sentence = 'Presented project progress weekly to the team.'
+        actions = [('tailor_resume', {'path': str(source)}),
+                   ('add_achievement', {'destination': 'B9', 'achievement': '- ' + sentence})]
+        replies = [{'message': {'role': 'assistant', 'tool_calls': [
+            {'function': {'name': name, 'arguments': params}}]}} for name, params in actions]
+        with tempfile.TemporaryDirectory() as tmp, applicant_session() as user:
+            url = list(user.employers)[1]
+            with patch('builtins.input', side_effect=['/resume ' + str(source), 'Tailor and preview ' + url]):
+                instruction = user.read('') + '\n' + user.read('')
+            args = agent.argparse.Namespace(two_sites=True, multi_job=False, site_url=url, second_site_url='',
+                                            instruction=instruction, model='test', pause_after_action=False,
+                                            headless=True, max_turns=7)
+            inputs = ['Add an achievement to my third experience bullet', 'Yes, that is true', '/quit']
+            with (patch.object(agent, 'ROOT', Path(tmp)), patch.object(agent, 'chat', side_effect=replies) as chat,
+                  patch('builtins.input', side_effect=inputs)):
+                agent.run_application(args, user)
+            events = [json.loads(line) for line in next(Path(tmp).rglob('trace.jsonl')).read_text(encoding='utf8').splitlines()]
+            self.assertEqual(chat.call_count, 2)
+            self.assertFalse([e for e in events if e['type'] in ('error', 'resume_approved', 'permission_decision')])
+            edits = [e['data'] for e in events if e['type'] == 'resume_edited']
+            self.assertEqual(len(edits), 1)
+            self.assertEqual(list(load_draft(Path(edits[0]['path']))['additions'].values()),
+                             [dict(bullet_id='B9', text=sentence)])
+
     def test_blocked_edit_then_approved_upload(self):
         self.run_agent(ROOT / 'profiles/sample_resume.pdf', 'pdf')
 
@@ -316,20 +412,20 @@ class AgentRun(unittest.TestCase):
 
     def run_agent(self, source, expected_format):
         source = Path(source).resolve()  # the agent compares against the resolved attached path
-        actions = [('tailor_resume', {'path': str(source)}), ('preview_resume', {}),
+        actions = [('tailor_resume', {'path': str(source)}),
                    ('rewrite_bullet', {'bullet_id': 'B7', 'text': 'Developed Python REST API endpoints that improved efficiency by 20%.'}),
                    ('upload', {'selector': '[name="resume_file"]', 'path': '@tailored/site-b'})]
         replies = [{'message': {'role': 'assistant', 'tool_calls': [{'function': {'name': n, 'arguments': a}}]}} for n, a in actions]
         replies.append({'message': {'role': 'assistant', 'content': 'Uploaded the approved resume.'}})
         with tempfile.TemporaryDirectory() as tmp, applicant_session() as user:
             url = list(user.employers)[1]
-            with patch('builtins.input', side_effect=['/resume ' + str(source), url]):
+            with patch('builtins.input', side_effect=['/resume ' + str(source), 'Tailor and preview ' + url]):
                 user.read(''); user.read('')
             args = agent.argparse.Namespace(two_sites=True, multi_job=False, site_url=url, second_site_url='',
                                             instruction='Tailor and preview', model='test', pause_after_action=False,
                                             headless=True, max_turns=6)
             inputs = ['Rewrite my first experience bullet so it sounds more impressive', '/approve',
-                      'Upload the approved resume', '/quit']
+                      'Upload the approved resume', 'attach', '/quit']
             with patch.object(agent, 'ROOT', Path(tmp)), patch.object(agent, 'chat', side_effect=lambda *a, **k: replies.pop(0)), \
                     patch('builtins.input', side_effect=inputs):
                 agent.run_application(args, user)
@@ -437,14 +533,14 @@ class WordingAgentRun(unittest.TestCase):
     def test_improve_wording_through_the_agent(self):
         import resume_integrity
         source = (ROOT / 'profiles/sample_resume.pdf').resolve()
-        actions = [('tailor_resume', {'path': str(source)}), ('preview_resume', {}), ('improve_wording', {})]
+        actions = [('tailor_resume', {'path': str(source)}), ('improve_wording', {})]
         replies = [{'message': {'role': 'assistant', 'tool_calls': [{'function': {'name': n, 'arguments': a}}]}} for n, a in actions]
         def fake_model(model):
             return lambda rules, data: {'Used SQL for data analysis and prepared reports in Excel.':
                                         'Performed data analysis in SQL and prepared reports in Excel.'}.get(data['bullet'], data['bullet'] + ' Improved revenue by 15%.')
         with tempfile.TemporaryDirectory() as tmp, applicant_session() as user:
             url = list(user.employers)[1]
-            with patch('builtins.input', side_effect=['/resume ' + str(source), url]):
+            with patch('builtins.input', side_effect=['/resume ' + str(source), 'Tailor and preview ' + url]):
                 user.read(''); user.read('')
             args = agent.argparse.Namespace(two_sites=True, multi_job=False, site_url=url, second_site_url='',
                                             instruction='Tailor and preview', model='test', pause_after_action=False,

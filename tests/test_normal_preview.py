@@ -9,6 +9,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 import agent
+import resume_integrity
 from normal_chat import applicant_session
 from pypdf import PdfReader
 
@@ -20,7 +21,7 @@ class PreviewTests(unittest.TestCase):
         addition = 'Reduced latency with efficient REST API design.'
         new = old + ' ' + addition
         sql = '- Used SQL for data analysis and prepared reports in Excel.'
-        actions = [('tailor_resume', dict(path=str(source))), ('preview_resume', {}),
+        actions = [('tailor_resume', dict(path=str(source))),
                    ('add_achievement', dict(destination='B8', achievement=addition)),
                    ('move_achievement', dict(destination='B7')),
                    ('edit_passages', dict(changes=[dict(old_text='Inventory Tool', new_text='Inventory Search'),
@@ -37,6 +38,25 @@ class PreviewTests(unittest.TestCase):
 
         show = agent.show_resume
         previews = []
+        panels = []
+        add_panel = resume_integrity.add_review_panel
+
+        def check_panel(page, markup):
+            add_panel(page, markup)
+            panel = page.locator('aside.integrity')
+            self.assertEqual(page.locator('aside').count(), 1)
+            self.assertEqual(panel.locator('table').count(), 0)
+            self.assertFalse(panel.locator('details').evaluate('(el) => el.open'))
+            self.assertNotIn('Your résumé, line', panel.inner_text())
+            panel.locator('summary').click()
+            panels.append(panel.inner_text())
+            for width in (320, 440, 1100):
+                page.set_viewport_size(dict(width=width, height=720))
+                self.assertLessEqual(page.evaluate('document.documentElement.scrollWidth'), width)
+            page.emulate_media(media='print')
+            self.assertFalse(panel.is_visible())
+            page.emulate_media(media='screen')
+            panel.locator('summary').click()
 
         def check(context, path, content, employer, changes):
             show(context, path, content, employer, changes)
@@ -55,7 +75,7 @@ class PreviewTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp, applicant_session() as user:
             url = list(user.employers)[1]
-            with patch('builtins.input', side_effect=['/resume ' + str(source), url]):
+            with patch('builtins.input', side_effect=['/resume ' + str(source), 'Tailor and preview ' + url]):
                 user.read(''); user.read('')
             args = agent.argparse.Namespace(two_sites=True, multi_job=False, site_url=url,
                 second_site_url='', instruction='Tailor and preview', model='test',
@@ -64,6 +84,7 @@ class PreviewTests(unittest.TestCase):
                       'oh my bad, add it to the 2nd bullet, not first', '/approve',
                       'Rename the project and expand MA', '/reject', '/quit']
             with (patch.object(agent, 'ROOT', Path(tmp)), patch.object(agent, 'show_resume', check),
+                  patch.object(resume_integrity, 'add_review_panel', check_panel),
                   patch.object(agent, 'chat', side_effect=decide) as model,
                   patch('builtins.input', side_effect=inputs) as prompt):
                 agent.run_application(args, user)
@@ -72,6 +93,11 @@ class PreviewTests(unittest.TestCase):
             self.assertEqual(model.call_count, len(actions))
             self.assertEqual(prompt.call_count, len(inputs))
             self.assertEqual(len(previews), 4)
+            self.assertEqual(len(panels), 4)
+            self.assertIn('Your résumé, line', panels[0])
+            self.assertNotIn(sql, panels[0])
+            self.assertIn(addition, panels[1])
+            self.assertNotIn('View detailed changes', previews[0])
             self.assertNotIn('latency', previews[0])
             self.assertIn(sql + ' ' + addition, ' '.join(previews[1].split()))
             fixed = ' '.join(previews[2].split())
@@ -86,6 +112,15 @@ class PreviewTests(unittest.TestCase):
             self.assertEqual(events[-1]['data'][0]['state']['fields'],
                              next(e['data']['fields'] for e in events if e['type']=='initial_state'))
 
+
+    def test_skipped_suggestion_and_escaped_evidence(self):
+        row = dict(original='A', proposed='<script>', reason='Suggested by the model',
+                   evidence='A & B', status='Not applied: unsupported')
+        markup = resume_integrity.review_table_html([row], 'Not approved yet')
+        self.assertIn('1 suggestion skipped', markup.split('<details>')[0])
+        self.assertIn('Not applied: unsupported', markup)
+        self.assertIn('&lt;script&gt;', markup)
+        self.assertIn('A &amp; B', markup)
 
     def test_invalid_batch(self):
         from resume_edits import replace_all
