@@ -54,3 +54,5 @@ profiles/sample_resume.pdf binary
 /two-job-correction/study_control.py text eol=crlf
 /two-job-correction/two_site_server.py text eol=crlf
 /two-job-correction/two_site_study.py text eol=crlf
+/resume-review/start.sh text eol=lf
+/two-job-correction/start.sh text eol=lf

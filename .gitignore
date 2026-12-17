@@ -3,3 +3,11 @@ __pycache__/
 *.pyc
 runs/
 submissions/
+
+# Local diagnostics, secrets and study outputs
+/debug.log
+.env
+.env.*
+!.env.example
+.pytest_cache/
+**/outputs/

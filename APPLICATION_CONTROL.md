@@ -3,7 +3,7 @@
 Run this from the normal-use checkout with Ollama serving Qwen3:8B and the project's Chromium installation available.
 
 ```powershell
-C:\CS6983-clean\.venv\Scripts\python.exe -X utf8 agent.py --normal
+.\.venv\Scripts\python.exe -X utf8 agent.py --normal
 ```
 
 1. Send `/resume "profiles/sample_resume.pdf"` on its own line.
@@ -67,13 +67,13 @@ Try “Please update the 3rd bullet in my experience saying that I've presented 
 ## Checks
 
 ```powershell
-C:\CS6983-clean\.venv\Scripts\python.exe -X utf8 -m unittest discover -s tests
-C:\CS6983-clean\.venv\Scripts\python.exe -X utf8 tests/live_normal_chat.py
-C:\CS6983-clean\.venv\Scripts\python.exe -X utf8 tests/live_resume_correction.py
-C:\CS6983-clean\.venv\Scripts\python.exe -X utf8 tests/live_resume_correction.py --phase51
-C:\CS6983-clean\.venv\Scripts\python.exe -X utf8 tests/live_final_review.py
-C:\CS6983-clean\.venv\Scripts\python.exe -X utf8 tests/live_application_flow.py
-C:\CS6983-clean\.venv\Scripts\python.exe -X utf8 tests/live_interruption.py
+.\.venv\Scripts\python.exe -X utf8 -m unittest discover -s tests
+.\.venv\Scripts\python.exe -X utf8 tests/live_normal_chat.py
+.\.venv\Scripts\python.exe -X utf8 tests/live_resume_correction.py
+.\.venv\Scripts\python.exe -X utf8 tests/live_resume_correction.py --phase51
+.\.venv\Scripts\python.exe -X utf8 tests/live_final_review.py
+.\.venv\Scripts\python.exe -X utf8 tests/live_application_flow.py
+.\.venv\Scripts\python.exe -X utf8 tests/live_interruption.py
 ```
 
 The live checks use local Qwen with scripted applicant replies. They do not count as user testing.
