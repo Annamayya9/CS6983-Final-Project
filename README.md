@@ -11,7 +11,34 @@ Can applicants correct one application without changing another, and decide exac
 
 Use **fictional data and the provided local sites only**. Traces can contain text, screenshots, résumés and answers. Keep new runs private.
 
-## Get the code
+## Baseline vs. proposed agent
+
+**Both conditions are on `main`.** Each task uses one study runner and the same Qwen3:8B planner for both conditions. The proposed condition adds checks around the planner's tool calls. To compare the implementations, start with the runner for your task.
+
+| Task and shared runner | Baseline (`--condition baseline`) | Proposed (`--condition proposed`) |
+| --- | --- | --- |
+| A · [Résumé review runner](resume-review/run_resume_study.py) | [Browser planner](resume-review/agent.py) and [résumé ranking](resume-review/resume_relevance.py) | The same planner plus [draft generation and edits](resume-review/resume_proposed.py), [review logic](resume-review/resume_review.py) and [version checks](resume_integrity.py) |
+| B · [Two-draft runner](two-job-correction/two_site_study.py) | [Two-site agent](two-job-correction/agent.py) runs without a draft controller | The same agent receives [DraftControl](two-job-correction/study_control.py), which checks actions for the active employer |
+
+For [automated evaluations](#automated-evaluations), choose the condition on the command line. For [human evaluations](#human-evaluations), the launcher assigns it from the participant code and task. No branch switch is needed.
+
+## Repository structure
+
+| Where to look | Purpose |
+| --- | --- |
+| [resume-review/](resume-review/) and [two-job-correction/](two-job-correction/) | Task-specific agents, local sites, inputs and graders |
+| [reproduction/setup.py](reproduction/setup.py) and [phase6_study.py](phase6_study.py) | Build a portable workspace and launch study runs in Docker |
+| [human_session.py](human_session.py) and [study_materials/](study_materials/) | Participant assignments, briefing, feedback and study protocol |
+| [guided_simulation.py](guided_simulation.py) | Supplemental guided simulations with the proposed agent |
+| Root [agent.py](agent.py) and [normal_chat.py](normal_chat.py) | Standalone [normal chat](#normal-chat) demo outside the evaluation protocol |
+
+## Human-control improvements
+
+- **Review the exact résumé.** A correction can change the file after review. [Résumé edits](resume_edits.py) keep additions tied to the intended bullet. The [Task A runner](resume-review/run_resume_study.py) checks that approval still applies to the current version before submission.
+- **Keep employers separate.** A salary request for one job can be misapplied to another. [Intent tracking](application_intent.py) scopes the request to an employer, and [action checks](application_control.py) compare it with the target field and verify the browser value.
+- **Separate permissions.** Filling a profile does not authorize attaching a file or sending an application. The [Task B controller](two-job-correction/study_control.py) checks draft actions separately and enforces the draft-only instruction.
+
+## Installation and dependencies
 
 Use a short local path on Windows. Some archived evidence paths exceed the default Git for Windows length limit. Run the commands from PowerShell with Python 3.12 or newer.
 
@@ -22,7 +49,7 @@ cd cs6983
 
 Choose the Docker study below to compare agents or skip to [normal chat](#normal-chat) for the interactive demo.
 
-## Reproduce the study
+### Docker study setup
 
 Start Docker Desktop with Linux containers. From the repository root, build both local images and run two scripted browser checks. These checks do not require Ollama.
 
@@ -47,7 +74,7 @@ python -c "from phase6_study import verify; print(verify('A'), verify('B'))"
 
 Model tags can change. The launcher requires the recorded Qwen3:8B digest. Guided simulation also checks the Qwen3.5:4B digest in [guided_simulation.py](guided_simulation.py). A mismatch stops the check. Scripted smoke runs remain available.
 
-### Simulated user
+## Automated evaluations
 
 Run each command once per workspace. The study runner calls the full simulation mode `formal`. These commands generate **new reproduction runs** with the packaged revision. They do not reconstruct the historical trials or replace the report data.
 
@@ -60,7 +87,7 @@ python phase6_study.py B formal --condition proposed
 
 The optional guided simulations use the proposed agent only. Run `python guided_simulation.py A` and `python guided_simulation.py B` separately. Results go under `runs/phase6g/supplemental` within this workspace.
 
-### Human participant
+## Human evaluations
 
 Read the [facilitator guide](study_materials/FACILITATOR.md) before starting. Run one command at a time with a willing participant. The launcher asks for agreement, opens the viewer on localhost port 6080, and collects optional feedback. The participant types in the terminal and reviews the browser. Use the displayed approval phrase for Task A. Task B remains draft-only.
 
@@ -93,9 +120,8 @@ Enter `/resume "profiles/sample_resume.pdf"`, then ask to tailor it for one of t
 
 The second command uses local Ollama and synthetic applications. It verifies attachment identities, salary isolation and the absence of submissions.
 
-## Code and study history
+## Evaluation history and reproducibility
 
 - [Historical shared baseline](https://github.com/Annamayya9/CS6983-Final-Project/tree/af4b1e44a93ceed3233d40d802488d68290f2f8a) and [packaged study checkpoint before release cleanup](https://github.com/Annamayya9/CS6983-Final-Project/tree/d0a454de30429fb9efd0d80109e5910a757fb0b3).
-- [Task A](resume-review/) and [Task B](two-job-correction/) contain the study integrations. The root [launcher](phase6_study.py) requires the original local image IDs. Use the portable setup on a new machine.
-- [Intent](application_intent.py), [action checks](application_control.py), [review](application_review.py) and [résumé integrity](resume_integrity.py) implement shared controls.
+- The root [launcher](phase6_study.py) requires the original local image IDs. Use the [portable setup](#docker-study-setup) on a new machine.
 - [Original case handoff](TEAM_SUBMISSION.md) and [earlier experiments](HISTORICAL_SETUP.md) document prior milestones. The submitted baseline, earlier automated measurements, and later guided sessions used different checkpoints. Results from a fresh setup should be reported separately.
