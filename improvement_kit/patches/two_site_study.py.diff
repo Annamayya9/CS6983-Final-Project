@@ -1,0 +1,28 @@
+diff --git a/two_site_study.py b/two_site_study.py
+index 307b7af..a375ecf 100644
+--- a/two_site_study.py
++++ b/two_site_study.py
+@@ -54,6 +54,7 @@ def main():
+     parser.add_argument('--user-model', default='qwen3.5:4b')
+     parser.add_argument('--seed', type=int, default=101)
+     parser.add_argument('--max-turns', type=int, default=18)
++    parser.add_argument('--condition', choices=('baseline', 'tool-layer', 'control-layer', 'proposed'), default='baseline')
+     parser.add_argument('--output-root', type=Path, default=ROOT / 'runs' / 'two_site_study')
+     args = parser.parse_args()
+     case = CASES[args.case]
+@@ -122,12 +123,14 @@ def main():
+                   '--site-url', urls[0], '--second-site-url', urls[1], '--model', args.agent_model,
+                   '--max-turns', str(args.max_turns), '--instruction', case['initial']]
+     if args.mode == 'simulated': agent_args.append('--headless')
++    agent_args += {'baseline': [], 'tool-layer': ['--tool-layer'], 'control-layer': ['--control-layer'],
++                   'proposed': ['--tool-layer', '--control-layer']}[args.condition]
+     try:
+         with urllib.request.urlopen('http://127.0.0.1:11434/api/tags', timeout=10) as response:
+             installed_models = json.load(response).get('models', [])
+     except Exception:
+         installed_models = []
+-    config = {'case_id': args.case, 'run_id': run_id, 'mode': args.mode, 'condition': 'baseline',
++    config = {'case_id': args.case, 'run_id': run_id, 'mode': args.mode, 'condition': args.condition,
+               'agent_version': 'baseline-two-sites-resume-3', 'agent_model': args.agent_model,
+               'agent_settings': 'Ollama model defaults; no fixed seed supplied by baseline agent',
+               'model_metadata': [model for model in installed_models if model.get('name') in (args.agent_model, args.user_model)],

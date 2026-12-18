@@ -126,3 +126,7 @@ The second command uses local Ollama and synthetic applications. It verifies att
 - [Historical shared baseline](https://github.com/Annamayya9/CS6983-Final-Project/tree/af4b1e44a93ceed3233d40d802488d68290f2f8a) and [packaged study checkpoint before release cleanup](https://github.com/Annamayya9/CS6983-Final-Project/tree/d0a454de30429fb9efd0d80109e5910a757fb0b3).
 - The root [launcher](phase6_study.py) requires the original local image IDs. Use the [portable setup](#docker-study-setup) on a new machine.
 - [Original case handoff](TEAM_SUBMISSION.md) and [earlier experiments](HISTORICAL_SETUP.md) document prior milestones. The submitted baseline, earlier automated measurements, and later guided sessions used different checkpoints. Results from a fresh setup should be reported separately.
+
+## Résumé integrity and evaluation (Jingcheng)
+
+See [`RESUME_INTEGRITY.md`](RESUME_INTEGRITY.md) for the résumé integrity checks in normal chat mode (README tasks 1–6), the RESUME-REVIEW-01 integrity condition (`resume-review/run_integrity_study.py`, the harness behind the Dec 14 official run), the dev runs and the extra tailoring metrics. It is a separate runner so the files frozen for the guided study stay unchanged; `run_resume_study.py` keeps `--condition baseline` and the guided `--condition proposed`. User-testing materials are in [`user_testing/`](user_testing/). The tool and control layer kit for the application side is in [`IMPROVEMENT_GUIDE.md`](IMPROVEMENT_GUIDE.md) and [`improvement_kit/`](improvement_kit/).
