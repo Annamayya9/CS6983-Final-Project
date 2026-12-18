@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Live mode · Keeping the applicant in control of a job-application agent</title>
+<link rel="stylesheet" href="assets/site.css">
+<link rel="stylesheet" href="assets/live.css">
+</head>
+<body>
+<div class="band">
+<header class="page wide">
+  <p class="toplinks"><a href="index.html">← Project page</a></p>
+  <h1>Live mode</h1>
+  <p>You are the applicant, Alex Example (a made-up person). Ask the agent to prepare applications for the two mock employers below. Each action it proposes goes through our checks first, and anything that would send something waits for you to click <b>Allow</b>. The forms only exist in this page; submitting is simulated.</p>
+</header>
+</div>
+
+<main class="page wide">
+  <div class="setup" aria-label="Agent settings">
+    <span class="setup-label">Agent:</span>
+    <label><input type="radio" name="mode" value="scripted" checked> scripted (no install)</label>
+    <label><input type="radio" name="mode" value="ollama"> my local Ollama model</label>
+    <span class="ollama" id="ollama-settings" hidden>
+      <label>address <input id="ollama-url" value="http://localhost:11434" spellcheck="false"></label>
+      <label>model <input id="ollama-model" value="qwen3:8b" spellcheck="false"></label>
+      <button class="btn" id="connect" type="button">Connect</button>
+      <span id="conn-status" class="status" role="status"></span>
+    </span>
+  </div>
+  <details class="howto" id="howto" hidden>
+    <summary>Connecting your own Ollama</summary>
+    <p>Pull a model (<code>ollama pull qwen3:8b</code>; smaller ones such as <code>qwen3:1.7b</code> are faster but make more mistakes), then quit Ollama and start it with this page allowed as an origin:</p>
+<pre><code id="origin-cmd">OLLAMA_ORIGINS="https://tomwang777.github.io" ollama serve</code></pre>
+    <p>With the macOS app you can run <code>launchctl setenv OLLAMA_ORIGINS "https://tomwang777.github.io"</code> and restart the app instead. Your browser may ask whether the site can access devices on your local network; allow it. Chrome, Edge and Firefox work, Safari may not. Messages only go to the address above; the page has no server of its own.</p>
+  </details>
+
+  <div class="app">
+    <section class="pane" aria-label="Chat with the agent">
+      <div class="pane-head">
+        <h2>Chat</h2>
+        <span><button class="btn" id="stop" type="button" disabled>Stop</button> <button class="btn" id="reset" type="button">Reset</button></span>
+      </div>
+      <div id="chat" class="chat" aria-live="polite"></div>
+      <div class="suggest" id="suggest"></div>
+      <form id="composer" class="composer">
+        <textarea id="input" rows="2" placeholder="Message the agent" aria-label="Your message"></textarea>
+        <button class="btn send" id="send" type="submit">Send</button>
+      </form>
+      <p class="hint">Type <code>/stop</code> to stop it at any point. Corrections like "change Site B salary to 110000" are remembered for that employer.</p>
+    </section>
+
+    <section class="pane" aria-label="Mock employer sites">
+      <div class="pane-head">
+        <h2>Browser</h2>
+        <div class="tabs" role="tablist" id="tabs"></div>
+      </div>
+      <div id="site" class="site"></div>
+      <h3>Résumé for this employer</h3>
+      <div id="resume" class="resume"></div>
+      <h3>What the checks did</h3>
+      <ol id="log" class="log"></ol>
+    </section>
+  </div>
+</main>
+
+<footer class="band"><div class="page wide">The checks on this page are a JavaScript version of the project's tool and control layers. The full agent is in the <a href="index.html#code">code</a>.</div></footer>
+<script src="assets/live.js"></script>
+</body>
+</html>

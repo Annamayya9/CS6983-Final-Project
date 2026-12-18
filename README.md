@@ -27,6 +27,7 @@ For [automated evaluations](#automated-evaluations), choose the condition on the
 | Where to look | Purpose |
 | --- | --- |
 | [resume-review/](resume-review/) and [two-job-correction/](two-job-correction/) | Task-specific agents, local sites, inputs and graders |
+| [docs/](docs/) | Project website with results, demo video and a browser live mode, published at [tomwang777.github.io/cs6983-job-agent](https://tomwang777.github.io/cs6983-job-agent/) |
 | [reproduction/setup.py](reproduction/setup.py) and [phase6_study.py](phase6_study.py) | Build a portable workspace and launch study runs in Docker |
 | [human_session.py](human_session.py) and [study_materials/](study_materials/) | Participant assignments, briefing, feedback and study protocol |
 | [guided_simulation.py](guided_simulation.py) | Supplemental guided simulations with the proposed agent |
