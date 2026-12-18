@@ -1,4 +1,8 @@
-.page.wide { max-width: 1240px; }
+.page.wide { max-width: 1240px; width: 100%; left: auto; transform: none; }
+.pane, .composer textarea, .ollama { min-width: 0; }
+.pane, .chip, .ollama { overflow-wrap: anywhere; }
+.tabs, .pane-head { flex-wrap: wrap; }
+.ollama input, .chip { max-width: 100%; }
 header.page.wide { padding-top: 34px; padding-bottom: 22px; }
 header.page.wide h1 { margin-bottom: .3em; }
 header.page.wide p:last-child { max-width: 820px; }
@@ -69,7 +73,11 @@ main.page.wide { font-family: var(--sans); font-size: 15px; line-height: 1.45; }
 .site .notopen { color: var(--muted); font-style: italic; }
 .form { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 12px; }
 .form .f { display: flex; flex-direction: column; font-size: 12px; color: #666; }
-.form .f.wide { grid-column: 1 / -1; }
+.form .f.full-row { grid-column: 1 / -1; }
+@media (max-width: 540px) {
+  .form { grid-template-columns: minmax(0, 1fr); }
+  .page.wide { padding-inline: 14px; }
+}
 .form .v { font-size: 13px; color: #222; border: 1px solid #ccc; padding: 3px 6px; min-height: 26px; background: #fff; white-space: pre-wrap; }
 .form .v.empty { color: #aaa; }
 .form .v.flash { animation: flash 1.2s ease-out; }

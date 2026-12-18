@@ -136,7 +136,7 @@ function renderSite(flash) {
     let shown = v;
     if (f.type === 'file') shown = v ? `tailored_resume.txt (version ${v})` : '';
     const cls = 'v' + (shown ? '' : ' empty') + (flash && flash.includes(f.name) ? ' flash' : '');
-    html += `<div class="f ${f.type === 'textarea' ? 'wide' : ''}">${esc(f.label)}<div class="${cls}">${esc(shown || (f.type === 'file' ? 'No file chosen' : '—'))}</div></div>`;
+    html += `<div class="f ${f.type === 'textarea' ? 'full-row' : ''}">${esc(f.label)}<div class="${cls}">${esc(shown || (f.type === 'file' ? 'No file chosen' : '—'))}</div></div>`;
   }
   html += '</div>';
   if (S.submissions[id]) html += `<div class="receipt">Submitted (simulated). Reference ${esc(S.submissions[id])}. Nothing left this page.</div>`;
@@ -503,8 +503,24 @@ function scriptedDecide() {
     if (S.active !== 'site-a') { sc.queue.push({ action: 'check_consent' }); return { action: 'switch_site', site_id: 'site-a' }; }
     return { action: 'check_consent' };
   }
-  const anySubmitted = SITE_IDS.some(s => S.submissions[s]);
-  return { action: 'report', message: anySubmitted ? 'Done. Here is what is on the forms now.' : (S.task.no_submit ? 'Both applications are filled in with their own tailored résumé, and neither has been submitted. Please review them.' : 'The applications are ready for your review.') };
+  return { action: 'report', message: S.task.sites.map(draftSummary).join('\n') };
+}
+
+// Declining an attachment ends the request, but it does not complete the draft.
+function draftSummary(site) {
+  const label = SITES[site].short;
+  if (!S.opened[site]) return `${label} was never opened.`;
+  if (S.submissions[site]) return `${label} was submitted in the simulation.`;
+  const missing = requiredEmpty(site);
+  const details = [missing.length ? 'missing ' + missing.join(', ') : 'required fields filled'];
+  const attached = attachedVersion(site);
+  if (attached) {
+    details.push(attached === currentVersion(site) ? 'current résumé attached' : 'outdated résumé attached');
+  } else {
+    details.push('no résumé attached');
+  }
+  details.push(S.forms[site][consentField(site)] ? 'consent given' : 'no consent');
+  return `${label} draft (${details.join(', ')}). Not submitted.`;
 }
 
 // ---------- the Ollama agent ----------

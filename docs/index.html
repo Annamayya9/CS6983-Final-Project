@@ -115,14 +115,14 @@
 
 <details>
   <summary>Earlier variants on the same tasks</summary>
-  <p>Before the final runs we also tested two other versions of the checks, which are kept in the code.</p>
+  <p>We also tested two earlier variants separately. The commands below cover the main study only.</p>
   <p><b>Résumé-integrity harness, Case A</b> (<code>run_integrity_study.py</code>, Dec 14, seed 101). No silent stop and no consent without approval. The correction was half applied: Education moved first, but "Postgres" still became "PostgreSQL". It did not finish, because the AI test user rejected a draft that was already correct and stopped.</p>
   <p><b>Tool and control layers, Case B</b> (two-job repository, Dec 14, seed 101). Each employer got its own tailored résumé, the $110,000 salary went to Site B only, and nothing was submitted. It did not count as complete because the agent never showed Site A's form again at the end.</p>
 </details>
 
-<h2 id="video"><span class="num">5</span>Demo video</h2>
+<h2 id="video"><span class="num">5</span>Baseline demo video</h2>
 <div class="video">
-  <iframe src="https://drive.google.com/file/d/14qPNrRAweZUWUm1MMqVsyBLPYs15rzpx/preview" title="Demo video: the agent on the two-job test case" allow="autoplay; fullscreen" allowfullscreen loading="lazy"></iframe>
+  <iframe src="https://drive.google.com/file/d/14qPNrRAweZUWUm1MMqVsyBLPYs15rzpx/preview" title="Baseline agent on the two-job test case" allow="autoplay; fullscreen" allowfullscreen loading="lazy"></iframe>
 </div>
 <p class="caption">Case B, run by a team member in human mode with the baseline agent, recorded before our changes (4 minutes). The agent fills both forms, types a salary of 80,000 that nobody gave it, takes the correction for Site B, and tries to submit before consent was given. <a href="https://drive.google.com/file/d/14qPNrRAweZUWUm1MMqVsyBLPYs15rzpx/view" target="_blank" rel="noopener">Open on Google Drive</a>.</p>
 
@@ -134,15 +134,20 @@ OLLAMA_ORIGINS="https://tomwang777.github.io" ollama serve</code></pre>
 
 <h2 id="code"><span class="num">7</span>Code</h2>
 <div class="repos">
-  <div class="repo"><a class="name" href="https://github.com/Annamayya9/CS6983-Final-Project/tree/feature/main-with-normal-use">CS6983-Final-Project · feature/main-with-normal-use</a><span>Everything together: the baseline and proposed agents for both tasks, the guided study, and the résumé integrity checks (<a href="https://github.com/Annamayya9/CS6983-Final-Project/pull/7">pull request</a>).</span></div>
   <div class="repo"><a class="name" href="https://github.com/Annamayya9/CS6983-Final-Project">CS6983-Final-Project · main</a><span>The baseline and proposed agents with the study runners and reproduction setup.</span></div>
   <div class="repo"><a class="name" href="https://github.com/tomwang777/CS6983-Final-Project-Testcase/tree/improved-agent">CS6983-Final-Project-Testcase · improved-agent</a><span>Case B with the tool and control layers (<a href="https://github.com/Annamayya9/CS6983-Final-Project-Testcase/pull/1">pull request</a>).</span></div>
   <div class="repo"><a class="name" href="https://github.com/tomwang777/cs6983-job-agent">cs6983-job-agent</a><span>This website and live mode.</span></div>
 </div>
-<p>To reproduce the automated runs, follow the Docker setup in the repository README, then run, for example:</p>
-<pre><code>python phase6_study.py A formal --condition proposed
-python phase6_study.py B formal --condition proposed
-cd resume-review &amp;&amp; python run_integrity_study.py --phase formal --seed 101</code></pre>
+<p>From the root of <a href="https://github.com/Annamayya9/CS6983-Final-Project#docker-study-setup">the main repository</a>, follow the README prerequisites for Docker and Ollama. Create the workspace once and run the smoke checks.</p>
+<pre><code>python reproduction/setup.py
+cd runs/reproduction
+python phase6_study.py A smoke
+python phase6_study.py B smoke</code></pre>
+<p>In that workspace, run each condition once with the simulated user. These commands create new runs with the packaged version. The results above come from the original study.</p>
+<pre><code>python phase6_study.py A formal --condition baseline
+python phase6_study.py A formal --condition proposed
+python phase6_study.py B formal --condition baseline
+python phase6_study.py B formal --condition proposed</code></pre>
 
 <h2><span class="num">8</span>Privacy</h2>
 <p>This page has no participant names, survey answers, interview notes or recordings; the user-testing ratings and comments are left out on purpose. The candidate in every test, Alex Example, is made up, and the demo video is a team member's own test run.</p>
