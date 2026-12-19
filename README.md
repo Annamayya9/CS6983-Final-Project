@@ -2,12 +2,16 @@
 
 CS 6983 · Jingcheng Wang and Subrahmanya Vennelakanti
 
+**[Project website](https://annamayya9.github.io/CS6983-Final-Project/) · [Proposed agent demo](https://annamayya9.github.io/CS6983-Final-Project/#proposed-demo) · [Baseline demo](https://annamayya9.github.io/CS6983-Final-Project/#baseline-demo) · [Interactive demo](https://annamayya9.github.io/CS6983-Final-Project/live.html)**
+
 Can applicants correct one application without changing another, and decide exactly which résumé gets submitted? This project uses a local Qwen3:8B planner, Chromium and fictional employers. The proposed agent checks the planner's actions against applicant permissions, keeps employer-specific state and verifies browser changes.
 
 | Task | What to check |
 | --- | --- |
 | A · Résumé review | Preserve wording and benchmark attribution, put Education before Experience, and submit one reviewed version only with approval. |
 | B · Two drafts | Fill both profiles, attach the right tailored résumé to each employer, set only Site B's salary and leave both applications unsubmitted. |
+
+Both recordings show Task B in separate team walkthroughs. In the proposed demo, the agent filled both profiles and applied $110,000 only to Site B. Site A still needed a résumé when the session ended. Neither application was submitted.
 
 Use **fictional data and the provided local sites only**. Traces can contain text, screenshots, résumés and answers. Keep new runs private.
 
@@ -27,7 +31,7 @@ For [automated evaluations](#automated-evaluations), choose the condition on the
 | Where to look | Purpose |
 | --- | --- |
 | [resume-review/](resume-review/) and [two-job-correction/](two-job-correction/) | Task-specific agents, local sites, inputs and graders |
-| [docs/](docs/) | Project website with results, demo video and a browser live mode, published at [tomwang777.github.io/cs6983-job-agent](https://tomwang777.github.io/cs6983-job-agent/) |
+| [docs/](docs/) | [Project website](https://annamayya9.github.io/CS6983-Final-Project/) with results, both Task B recordings and a browser simulation |
 | [reproduction/setup.py](reproduction/setup.py) and [phase6_study.py](phase6_study.py) | Build a portable workspace and launch study runs in Docker |
 | [human_session.py](human_session.py) and [study_materials/](study_materials/) | Participant assignments, briefing, feedback and study protocol |
 | [guided_simulation.py](guided_simulation.py) | Supplemental guided simulations with the proposed agent |

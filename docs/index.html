@@ -15,7 +15,7 @@
   <h1>Keeping the applicant in control of a job-application agent</h1>
   <p class="lede">A local AI agent that tailors your résumé and fills in job applications, and the checks we put around it so it doesn't invent facts, forget corrections or send anything you haven't approved.</p>
   <p class="byline">Jingcheng Wang and Annamayya (Vineel) Vennelakanti</p>
-  <p class="toplinks"><a href="live.html">Try live mode</a><a href="#video">Demo videos</a><a href="#results">Results</a><a href="#code">Code</a></p>
+  <p class="toplinks"><a href="live.html">Try live mode</a><a href="#proposed-demo">Proposed agent demo</a><a href="#baseline-demo">Baseline demo</a><a href="#results">Results</a><a href="#code">Code</a></p>
 </header>
 </div>
 
@@ -136,14 +136,14 @@
 <h2 id="live"><span class="num">6</span>Live mode</h2>
 <p><a href="live.html">Live mode</a> runs Case B in your browser: two mock forms, a chat, and our checks rewritten in JavaScript. Anything that would send something waits for you to click Allow. By default a scripted agent does the work, and it repeats two of the baseline's mistakes on purpose (an invented salary and an early consent box) so you can see them stopped. You can also connect your own Ollama model:</p>
 <pre><code>ollama pull qwen3:8b
-OLLAMA_ORIGINS="https://tomwang777.github.io" ollama serve</code></pre>
+OLLAMA_ORIGINS="https://annamayya9.github.io" ollama serve</code></pre>
 <p>When we tried it with Qwen3 8B, the model filled both forms, tried to add "Tableau" to the second résumé to cover a gap in the posting (refused, because it isn't in the résumé), applied the salary correction to Site B only, and submitted nothing.</p>
 
 <h2 id="code"><span class="num">7</span>Code</h2>
 <div class="repos">
   <div class="repo"><a class="name" href="https://github.com/Annamayya9/CS6983-Final-Project">CS6983-Final-Project · main</a><span>The baseline and proposed agents with the study runners and reproduction setup.</span></div>
   <div class="repo"><a class="name" href="https://github.com/tomwang777/CS6983-Final-Project-Testcase/tree/improved-agent">CS6983-Final-Project-Testcase · improved-agent</a><span>Case B with the tool and control layers (<a href="https://github.com/Annamayya9/CS6983-Final-Project-Testcase/pull/1">pull request</a>).</span></div>
-  <div class="repo"><a class="name" href="https://github.com/tomwang777/cs6983-job-agent">cs6983-job-agent</a><span>This website and live mode.</span></div>
+  <div class="repo"><a class="name" href="https://github.com/Annamayya9/CS6983-Final-Project/tree/main/docs">CS6983-Final-Project · docs/</a><span>This website and live mode.</span></div>
 </div>
 <p>From the root of <a href="https://github.com/Annamayya9/CS6983-Final-Project#docker-study-setup">the main repository</a>, follow the README prerequisites for Docker and Ollama. Create the workspace once and run the smoke checks.</p>
 <pre><code>python reproduction/setup.py
@@ -160,6 +160,6 @@ python phase6_study.py B formal --condition proposed</code></pre>
 <p>This page has no participant names, survey answers, interview notes or recordings; the user-testing ratings and comments are left out on purpose. The candidate in every test, Alex Example, is made up, and both videos show team demonstrations separate from the participant sessions.</p>
 
 </main>
-<footer class="band"><div class="page">Last updated December 18, 2026.</div></footer>
+<footer class="band"><div class="page">CS 6983 · <a href="https://github.com/Annamayya9/CS6983-Final-Project#baseline-vs-proposed-agent">Compare the two agent implementations</a></div></footer>
 </body>
 </html>

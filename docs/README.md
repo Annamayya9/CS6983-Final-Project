@@ -1,11 +1,8 @@
 # Keeping the applicant in control of a job-application agent
 
-This folder holds the project website for our CS 6983 final project. It is the same site as [tomwang777/cs6983-job-agent](https://github.com/tomwang777/cs6983-job-agent), which is what GitHub Pages serves at the address below. To publish it from this repository instead, set Pages to deploy from this branch's `docs/` folder.
+[Project website](https://annamayya9.github.io/CS6983-Final-Project/) · [Proposed agent demo](https://annamayya9.github.io/CS6983-Final-Project/#proposed-demo) · [Baseline demo](https://annamayya9.github.io/CS6983-Final-Project/#baseline-demo) · [Interactive demo](https://annamayya9.github.io/CS6983-Final-Project/live.html)
 
-Project website for our CS 6983 final project (Jingcheng Wang and Annamayya (Vineel) Vennelakanti).
-
-**Website:** https://tomwang777.github.io/cs6983-job-agent/
-**Live mode:** https://tomwang777.github.io/cs6983-job-agent/live.html
+GitHub Pages publishes this folder from the `main` branch of [Annamayya9/CS6983-Final-Project](https://github.com/Annamayya9/CS6983-Final-Project).
 
 The site summarizes the tasks, the control breakdowns we found in the baseline agent, the changes we made, and our results compared with the baseline. It includes separate Task B demos for the [proposed agent](assets/proposed-task-b.mp4) and the baseline agent, plus links to the code.
 
@@ -26,12 +23,12 @@ The agent is either:
 
   ```bash
   ollama pull qwen3:8b
-  OLLAMA_ORIGINS="https://tomwang777.github.io" ollama serve
+  OLLAMA_ORIGINS="https://annamayya9.github.io" ollama serve
   ```
 
   Messages go only to the Ollama address you enter. The page has no backend and stores nothing. Chrome, Edge and Firefox work; Safari may block a public page from calling `localhost`.
 
-To run the site locally: `python3 -m http.server 8000`, then open http://127.0.0.1:8000/ (Ollama allows `127.0.0.1` origins by default).
+From the repository root, run `python3 -m http.server 8000 --directory docs`, then open http://127.0.0.1:8000/ (Ollama allows `127.0.0.1` origins by default).
 
 ## Code
 
