@@ -6,6 +6,8 @@ GitHub Pages publishes this folder from the `main` branch of [Annamayya9/CS6983-
 
 The site summarizes the tasks, the control breakdowns we found in the baseline agent, the changes we made, and our results compared with the baseline. It includes separate Task B demos for the [proposed agent](assets/proposed-task-b.mp4) and the baseline agent, plus links to the code.
 
+**The proposed agent demo has no audio due to technical issues during recording.**
+
 ## Live mode
 
 `live.html` runs the two-job workflow (Case B) in the browser: two mock employer forms, a chat, and a JavaScript version of the project's tool and control layers between the agent and the page:

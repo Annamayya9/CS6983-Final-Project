@@ -11,6 +11,8 @@ Can applicants correct one application without changing another, and decide exac
 | A · Résumé review | Preserve wording and benchmark attribution, put Education before Experience, and submit one reviewed version only with approval. |
 | B · Two drafts | Fill both profiles, attach the right tailored résumé to each employer, set only Site B's salary and leave both applications unsubmitted. |
 
+**The proposed agent demo has no audio due to technical issues during recording.**
+
 Both recordings show Task B in separate team walkthroughs. In the proposed demo, the agent filled both profiles and applied $110,000 only to Site B. Site A still needed a résumé when the session ended. Neither application was submitted.
 
 Use **fictional data and the provided local sites only**. Traces can contain text, screenshots, résumés and answers. Keep new runs private.
