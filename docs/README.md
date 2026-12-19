@@ -7,7 +7,7 @@ Project website for our CS 6983 final project (Jingcheng Wang and Annamayya (Vin
 **Website:** https://tomwang777.github.io/cs6983-job-agent/
 **Live mode:** https://tomwang777.github.io/cs6983-job-agent/live.html
 
-The site summarizes the tasks, the control breakdowns we found in the baseline agent, the changes we made, and our results compared with the baseline. It also embeds a demo video and links to the code.
+The site summarizes the tasks, the control breakdowns we found in the baseline agent, the changes we made, and our results compared with the baseline. It includes separate Task B demos for the [proposed agent](assets/proposed-task-b.mp4) and the baseline agent, plus links to the code.
 
 ## Live mode
 
